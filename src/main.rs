@@ -11,6 +11,7 @@ use config::Config;
 use metrics_service::MetricsApp;
 use pingora::apps::http_app::HttpServer;
 use pingora::apps::HttpServerOptions;
+use pingora::listeners::tls::TlsSettings;
 use pingora::prelude::*;
 use pingora::services::listening::Service;
 use proxy::SolanaGrpcProxy;
@@ -72,6 +73,17 @@ fn main() {
     }
 
     service.add_tcp(&listen_addr);
+
+    // Optional TLS listener on a separate port
+    if let (Some(tls_addr), Some(cert), Some(key)) =
+        (&config.tls_listen, &config.tls_cert, &config.tls_key)
+    {
+        let mut tls_settings =
+            TlsSettings::intermediate(cert, key).expect("failed to load TLS cert/key");
+        tls_settings.enable_h2();
+        service.add_tls_with_settings(tls_addr, None, tls_settings);
+        tracing::info!(addr = %tls_addr, "TLS listener enabled");
+    }
 
     server.add_service(service);
 

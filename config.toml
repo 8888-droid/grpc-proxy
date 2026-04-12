@@ -19,3 +19,9 @@ upstream_connection_timeout = "5s"
 # tcp_keepalive_idle = "30s"
 # tcp_keepalive_interval = "10s"
 # tcp_keepalive_count = 3
+
+# Optional TLS listener — serves HTTPS on a separate port.
+# Both HTTP (listen) and HTTPS (tls_listen) run simultaneously.
+# tls_listen = "0.0.0.0:10443"
+# tls_cert = "/path/to/cert.pem"
+# tls_key = "/path/to/key.pem"

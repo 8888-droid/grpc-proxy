@@ -51,6 +51,21 @@ pub struct Config {
     /// TCP keepalive probe count
     #[serde(default)]
     pub tcp_keepalive_count: Option<usize>,
+
+    /// Optional TLS listener address (e.g. "0.0.0.0:10443").
+    /// When set together with tls_cert and tls_key, the proxy will
+    /// accept HTTPS connections on this address in addition to the
+    /// plain HTTP listener on `listen`.
+    #[serde(default)]
+    pub tls_listen: Option<String>,
+
+    /// Path to TLS certificate (PEM)
+    #[serde(default)]
+    pub tls_cert: Option<String>,
+
+    /// Path to TLS private key (PEM)
+    #[serde(default)]
+    pub tls_key: Option<String>,
 }
 
 fn default_reload_interval() -> Duration {
