@@ -109,6 +109,11 @@ fn validate_tx_filters(
 fn validate_blocks(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String> {
     for filter_buf in &extract_map_values(proto_buf, 4) {
         let includes = count_repeated_strings(filter_buf, 1);
+        if includes.is_empty() && !rules.blocks.account_include_any {
+            return Err(
+                "blocks filter: subscription with empty account_include is not allowed".to_string(),
+            );
+        }
         if includes.len() as i64 > rules.blocks.account_include_max {
             return Err(format!(
                 "blocks filter: too many account_include ({} > {})",

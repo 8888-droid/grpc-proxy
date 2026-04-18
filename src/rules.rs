@@ -31,6 +31,8 @@ pub struct BlocksLimits {
     pub include_entries: bool,
     pub include_transactions: bool,
     pub account_include_reject: HashSet<String>,
+    /// If false, reject blocks subscribe with empty account_include (firehose).
+    pub account_include_any: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -113,6 +115,7 @@ impl FilterRules {
                 include_entries: sub_bool(blk, "include_entries", false),
                 include_transactions: sub_bool(blk, "include_transactions", true),
                 account_include_reject: sub_str_slice(blk, "account_include_reject"),
+                account_include_any: sub_bool(blk, "account_include_any", true),
             },
             transactions_status: TransactionsLimits {
                 account_include_max: sub_int(tx_st, "account_include_max", 20),
