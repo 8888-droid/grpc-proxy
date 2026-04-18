@@ -5,6 +5,7 @@ mod protobuf;
 mod proxy;
 mod rules;
 mod validator;
+mod watcher;
 
 use clap::Parser;
 use config::Config;
@@ -58,7 +59,7 @@ fn main() {
         }
     };
 
-    // SIGHUP → trigger immediate rules hot-reload (Unix only).
+    // SIGHUP → force immediate rules hot-reload (Unix only).
     //
     // CRITICAL: Signals::new() installs a sigaction handler. We install it
     // here in the main thread BEFORE spawning the signal-watcher thread so
@@ -70,50 +71,32 @@ fn main() {
         Signals::new([SIGHUP]).expect("register SIGHUP handler")
     };
 
-    // Background hot-reload: a dedicated thread re-reads rules_dir every
-    // `reload_interval` *regardless of traffic*. SIGHUP wakes it up early.
-    //
-    // Channel bound = 1: if a trigger is already queued, drop extras — one
-    // reload covers any number of pending signals.
-    let (reload_tx, reload_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    // Spawn the filesystem watcher (notify + polling fallback + debounce).
+    // Reacts to rules_dir changes in <300ms on local FS; polls every
+    // `reload_interval` as a fallback for network mounts.
+    watcher::spawn(
+        proxy.rules_dir_handle(),
+        proxy.rules_handle(),
+        config.reload_interval,
+    );
+
+    // SIGHUP thread: force an immediate reload. Safe to call concurrently
+    // with the watcher thread — ArcSwap::store is atomic.
+    #[cfg(unix)]
     {
         let rules = proxy.rules_handle();
         let dir = proxy.rules_dir_handle();
-        let interval = config.reload_interval;
-        std::thread::Builder::new()
-            .name("rules-reloader".to_string())
-            .spawn(move || {
-                loop {
-                    match reload_rx.recv_timeout(interval) {
-                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                            proxy::reload_rules(&rules, &dir);
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
-                    }
-                }
-            })
-            .expect("spawn rules-reloader thread");
-    }
-
-    #[cfg(unix)]
-    {
-        let tx = reload_tx.clone();
         let mut signals = sighup_signals;
         std::thread::Builder::new()
             .name("sighup-handler".to_string())
             .spawn(move || {
                 for _ in signals.forever() {
-                    tracing::info!("SIGHUP received — triggering rules reload");
-                    let _ = tx.try_send(()); // non-blocking: drop if already queued
+                    tracing::info!("SIGHUP received — forcing rules reload");
+                    watcher::force_reload(&rules, dir.as_path());
                 }
             })
             .expect("spawn sighup-handler thread");
     }
-
-    // reload_tx is kept alive implicitly — the sighup thread owns a clone,
-    // and the original binds for the program lifetime. Drop would cause the
-    // reloader to exit on Disconnected.
-    let _reload_tx = reload_tx;
 
     let mut server = Server::new(None).expect("create pingora server");
     server.bootstrap();

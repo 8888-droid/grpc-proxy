@@ -9,6 +9,7 @@ use crate::protobuf::MAX_BODY_SIZE;
 use crate::rules::{load_rules_from_dir, FilterRules};
 use crate::validator::validate_subscribe_request;
 
+use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::Bytes;
 use pingora::prelude::*;
@@ -18,7 +19,7 @@ use pingora::upstreams::peer::ALPN;
 use pingora_limits::inflight::{Guard, Inflight};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 const SUBSCRIBE_PATH: &str = "/geyser.Geyser/Subscribe";
 
@@ -55,7 +56,8 @@ impl Default for RequestCtx {
     }
 }
 
-pub type SharedRules = Arc<RwLock<HashMap<String, Arc<FilterRules>>>>;
+pub type RulesMap = HashMap<String, Arc<FilterRules>>;
+pub type SharedRules = Arc<ArcSwap<RulesMap>>;
 
 pub struct SolanaGrpcProxy {
     pub config: Config,
@@ -75,72 +77,60 @@ impl SolanaGrpcProxy {
         );
         Ok(Self {
             config,
-            rules: Arc::new(RwLock::new(rules)),
+            rules: Arc::new(ArcSwap::from_pointee(rules)),
             rules_dir,
             inflight: Inflight::new(),
         })
     }
 
-    /// Handle to the rules map — shared with the background reloader thread.
+    /// Handle to the rules map — shared with the watcher thread.
+    /// Lock-free reads via ArcSwap::load() (hazard pointers).
     pub fn rules_handle(&self) -> SharedRules {
         self.rules.clone()
     }
 
-    /// Handle to the rules directory path — shared with the reloader thread.
+    /// Handle to the rules directory path — shared with the watcher thread.
     pub fn rules_dir_handle(&self) -> Arc<PathBuf> {
         self.rules_dir.clone()
     }
 
     fn get_rules_for_ip(&self, ip: &str) -> Option<Arc<FilterRules>> {
-        self.rules.read().ok()?.get(ip).cloned()
+        self.rules.load().get(ip).cloned()
     }
 }
 
-/// Re-read the rules directory and swap the in-memory map if anything changed.
-/// Invoked by the background reloader thread (periodic or SIGHUP-triggered).
+/// Re-read the rules directory and atomically swap the map if anything changed.
+/// Invoked by the watcher thread (on fs events, poll-tick, or SIGHUP).
 ///
-/// - If the map is identical to what's already loaded → debug log, no swap.
-/// - If `load_rules_from_dir` errors (directory missing / unreadable) → warn,
-///   keep current rules.
+/// - If the loaded map is identical to the current one → debug log, no swap
+///   (hot-loop friendly — polling ticks on a stable config are free).
+/// - If `load_rules_from_dir` fails (directory missing / unreadable) → warn,
+///   keep the current map.
 /// - Individual broken TOML files are skipped with WARN inside
 ///   `load_rules_from_dir` (per-file fail-soft) and don't affect the rest.
-pub fn reload_rules(rules: &RwLock<HashMap<String, Arc<FilterRules>>>, dir: &Path) {
+///
+/// `source` is a short label ("event" / "poll" / "sighup") used in the log.
+pub fn reload_rules(rules: &ArcSwap<RulesMap>, dir: &Path, source: &str) {
     match load_rules_from_dir(dir) {
-        Ok(ip_map) => {
-            let unchanged = rules
-                .read()
-                .ok()
-                .map(|m| rule_maps_equal(&m, &ip_map))
-                .unwrap_or(false);
-            if unchanged {
-                tracing::debug!("hot-reload: no change");
-            } else {
-                let count = ip_map.len();
-                if let Ok(mut m) = rules.write() {
-                    *m = ip_map;
-                }
-                tracing::info!(count, "hot-reload: rules updated");
+        Ok(new_map) => {
+            let current = rules.load();
+            if **current == new_map {
+                tracing::debug!(source, count = new_map.len(), "hot-reload: no change");
+                return;
             }
+            let count = new_map.len();
+            let was = current.len();
+            rules.store(Arc::new(new_map));
+            tracing::info!(source, count, was, "hot-reload: rules updated");
         }
         Err(e) => {
-            tracing::warn!(error = %e, "hot-reload: failed (keeping old rules)");
+            tracing::warn!(
+                source,
+                error = %e,
+                "hot-reload: failed (keeping old rules)"
+            );
         }
     }
-}
-
-/// Compare two IP→rules maps for full equality. Used by hot-reload to skip
-/// the write-lock when nothing changed on disk.
-fn rule_maps_equal(
-    a: &HashMap<String, Arc<FilterRules>>,
-    b: &HashMap<String, Arc<FilterRules>>,
-) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().all(|(k, va)| match b.get(k) {
-        Some(vb) => **va == **vb,
-        None => false,
-    })
 }
 
 /// Send a gRPC error response and return an error that aborts the request.
