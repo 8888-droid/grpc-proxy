@@ -58,6 +58,33 @@ fn main() {
         }
     };
 
+    // SIGHUP → force rules hot-reload (Unix only).
+    // We grab the Arc<AtomicU64> handle before `proxy` is moved into
+    // http_proxy_service below. Zeroing the handle makes the next
+    // request bypass the reload throttle and re-read the rules dir.
+    #[cfg(unix)]
+    {
+        let reload_trigger = proxy.last_reload_handle();
+        std::thread::Builder::new()
+            .name("sighup-handler".to_string())
+            .spawn(move || {
+                use signal_hook::{consts::SIGHUP, iterator::Signals};
+                use std::sync::atomic::Ordering;
+                let mut signals = match Signals::new([SIGHUP]) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::error!(error = %e, "failed to register SIGHUP handler");
+                        return;
+                    }
+                };
+                for _ in signals.forever() {
+                    tracing::info!("SIGHUP received — forcing rules hot-reload");
+                    reload_trigger.store(0, Ordering::Release);
+                }
+            })
+            .expect("spawn sighup-handler thread");
+    }
+
     let mut server = Server::new(None).expect("create pingora server");
     server.bootstrap();
 

@@ -7,7 +7,7 @@ use toml::Value;
 
 type TomlTable = toml::map::Map<String, Value>;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountsLimits {
     pub account_max: i64,
     pub owner_max: i64,
@@ -16,7 +16,7 @@ pub struct AccountsLimits {
     pub owner_reject: HashSet<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionsLimits {
     pub account_include_max: i64,
     pub account_exclude_max: i64,
@@ -24,7 +24,7 @@ pub struct TransactionsLimits {
     pub account_include_reject: HashSet<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlocksLimits {
     pub account_include_max: i64,
     pub include_accounts: bool,
@@ -33,7 +33,7 @@ pub struct BlocksLimits {
     pub account_include_reject: HashSet<String>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilterRules {
     pub max_connections: i64,
     pub accounts: AccountsLimits,
@@ -137,6 +137,13 @@ impl FilterRules {
 }
 
 /// Load all <IP>.toml files from a directory into a HashMap<IP, Arc<FilterRules>>.
+///
+/// Per-file fail-soft: a broken TOML file is logged as WARN and skipped —
+/// it does NOT prevent the rest of the files from being loaded. This keeps
+/// hot-reload usable even when one file has a syntax error.
+///
+/// Only a hard error on `read_dir` itself (directory missing / unreadable)
+/// returns Err — in that case the caller keeps the old map.
 pub fn load_rules_from_dir(
     dir: &Path,
 ) -> Result<HashMap<String, Arc<FilterRules>>, String> {
@@ -152,23 +159,33 @@ pub fn load_rules_from_dir(
             continue;
         }
 
-        let content = std::fs::read_to_string(&path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-
-        let table: TomlTable = toml::from_str(&content)
-            .map_err(|e| format!("failed to parse {}: {e}", path.display()))?;
-
-        let rules = Arc::new(FilterRules::from_toml(&table));
-
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_string();
-
-        if !stem.is_empty() {
-            ip_rules.insert(stem, rules);
+        if stem.is_empty() {
+            continue;
         }
+
+        let content = match std::fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(file = %path.display(), error = %e, "skipping rules file (read failed)");
+                continue;
+            }
+        };
+
+        let table: TomlTable = match toml::from_str(&content) {
+            Ok(t) => t,
+            Err(e) => {
+                tracing::warn!(file = %path.display(), error = %e, "skipping rules file (parse failed)");
+                continue;
+            }
+        };
+
+        let rules = Arc::new(FilterRules::from_toml(&table));
+        ip_rules.insert(stem, rules);
     }
 
     Ok(ip_rules)

@@ -62,7 +62,7 @@ pub struct SolanaGrpcProxy {
     rules: RwLock<HashMap<String, Arc<FilterRules>>>,
     rules_dir: PathBuf,
     reload_interval: Duration,
-    last_reload: AtomicU64,
+    last_reload: Arc<AtomicU64>,
     inflight: Inflight,
 }
 
@@ -80,9 +80,16 @@ impl SolanaGrpcProxy {
             config,
             rules: RwLock::new(rules),
             rules_dir,
-            last_reload: AtomicU64::new(now_secs()),
+            last_reload: Arc::new(AtomicU64::new(now_secs())),
             inflight: Inflight::new(),
         })
+    }
+
+    /// Handle for external reload triggers (e.g. SIGHUP handler).
+    /// Storing 0 into the returned atomic causes the next request to
+    /// bypass the reload throttle and re-read the rules directory.
+    pub fn last_reload_handle(&self) -> Arc<AtomicU64> {
+        self.last_reload.clone()
     }
 
     fn maybe_reload(&self) {
@@ -100,14 +107,25 @@ impl SolanaGrpcProxy {
         }
         match load_rules_from_dir(&self.rules_dir) {
             Ok(ip_map) => {
-                if let Ok(mut m) = self.rules.write() {
-                    *m = ip_map;
+                let unchanged = self
+                    .rules
+                    .read()
+                    .ok()
+                    .map(|m| rule_maps_equal(&m, &ip_map))
+                    .unwrap_or(false);
+                if unchanged {
+                    tracing::debug!("hot-reload: no change");
+                } else {
+                    let count = ip_map.len();
+                    if let Ok(mut m) = self.rules.write() {
+                        *m = ip_map;
+                    }
+                    tracing::info!(count, "hot-reload: rules updated");
                 }
-                tracing::debug!("reloaded grpc filter rules");
             }
             Err(e) => {
                 self.last_reload.store(last, Ordering::Release);
-                tracing::error!(error = %e, "failed to reload grpc filter rules");
+                tracing::warn!(error = %e, "hot-reload: failed (keeping old rules)");
             }
         }
     }
@@ -115,6 +133,21 @@ impl SolanaGrpcProxy {
     fn get_rules_for_ip(&self, ip: &str) -> Option<Arc<FilterRules>> {
         self.rules.read().ok()?.get(ip).cloned()
     }
+}
+
+/// Compare two IP→rules maps for full equality. Used by hot-reload to skip
+/// the write-lock when nothing changed on disk.
+fn rule_maps_equal(
+    a: &HashMap<String, Arc<FilterRules>>,
+    b: &HashMap<String, Arc<FilterRules>>,
+) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().all(|(k, va)| match b.get(k) {
+        Some(vb) => **va == **vb,
+        None => false,
+    })
 }
 
 fn now_secs() -> u64 {
