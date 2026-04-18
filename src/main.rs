@@ -59,24 +59,26 @@ fn main() {
     };
 
     // SIGHUP → force rules hot-reload (Unix only).
-    // We grab the Arc<AtomicU64> handle before `proxy` is moved into
-    // http_proxy_service below. Zeroing the handle makes the next
-    // request bypass the reload throttle and re-read the rules dir.
+    //
+    // CRITICAL: Signals::new() installs a sigaction handler. We MUST install
+    // it here in the main thread, BEFORE server.run_forever() starts. If we
+    // deferred it to a spawned thread, a SIGHUP arriving before the thread
+    // had a chance to run would hit the default action (terminate) and
+    // kill the process — this was observed when running via SSH where tty
+    // hangup fires early.
+    //
+    // signal-hook uses sigaction — the handler is process-global, so
+    // registering here protects the whole process immediately.
     #[cfg(unix)]
     {
+        use signal_hook::{consts::SIGHUP, iterator::Signals};
+        let signals = Signals::new([SIGHUP]).expect("register SIGHUP handler");
         let reload_trigger = proxy.last_reload_handle();
         std::thread::Builder::new()
             .name("sighup-handler".to_string())
             .spawn(move || {
-                use signal_hook::{consts::SIGHUP, iterator::Signals};
                 use std::sync::atomic::Ordering;
-                let mut signals = match Signals::new([SIGHUP]) {
-                    Ok(s) => s,
-                    Err(e) => {
-                        tracing::error!(error = %e, "failed to register SIGHUP handler");
-                        return;
-                    }
-                };
+                let mut signals = signals;
                 for _ in signals.forever() {
                     tracing::info!("SIGHUP received — forcing rules hot-reload");
                     reload_trigger.store(0, Ordering::Release);
