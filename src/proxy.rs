@@ -17,10 +17,8 @@ use pingora::proxy::FailToProxy;
 use pingora::upstreams::peer::ALPN;
 use pingora_limits::inflight::{Guard, Inflight};
 use std::collections::HashMap;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const SUBSCRIBE_PATH: &str = "/geyser.Geyser/Subscribe";
 
@@ -57,18 +55,18 @@ impl Default for RequestCtx {
     }
 }
 
+pub type SharedRules = Arc<RwLock<HashMap<String, Arc<FilterRules>>>>;
+
 pub struct SolanaGrpcProxy {
     pub config: Config,
-    rules: RwLock<HashMap<String, Arc<FilterRules>>>,
-    rules_dir: PathBuf,
-    reload_interval: Duration,
-    last_reload: Arc<AtomicU64>,
+    rules: SharedRules,
+    rules_dir: Arc<PathBuf>,
     inflight: Inflight,
 }
 
 impl SolanaGrpcProxy {
     pub fn new(config: Config) -> Result<Self, String> {
-        let rules_dir = config.rules_dir.clone();
+        let rules_dir = Arc::new(config.rules_dir.clone());
         let rules = load_rules_from_dir(&rules_dir)?;
         tracing::info!(
             dir = ?rules_dir,
@@ -76,62 +74,57 @@ impl SolanaGrpcProxy {
             "loaded per-IP grpc filter rules"
         );
         Ok(Self {
-            reload_interval: config.reload_interval,
             config,
-            rules: RwLock::new(rules),
+            rules: Arc::new(RwLock::new(rules)),
             rules_dir,
-            last_reload: Arc::new(AtomicU64::new(now_secs())),
             inflight: Inflight::new(),
         })
     }
 
-    /// Handle for external reload triggers (e.g. SIGHUP handler).
-    /// Storing 0 into the returned atomic causes the next request to
-    /// bypass the reload throttle and re-read the rules directory.
-    pub fn last_reload_handle(&self) -> Arc<AtomicU64> {
-        self.last_reload.clone()
+    /// Handle to the rules map — shared with the background reloader thread.
+    pub fn rules_handle(&self) -> SharedRules {
+        self.rules.clone()
     }
 
-    fn maybe_reload(&self) {
-        let now = now_secs();
-        let last = self.last_reload.load(Ordering::Relaxed);
-        if now.saturating_sub(last) < self.reload_interval.as_secs() {
-            return;
-        }
-        if self
-            .last_reload
-            .compare_exchange(last, now, Ordering::AcqRel, Ordering::Relaxed)
-            .is_err()
-        {
-            return;
-        }
-        match load_rules_from_dir(&self.rules_dir) {
-            Ok(ip_map) => {
-                let unchanged = self
-                    .rules
-                    .read()
-                    .ok()
-                    .map(|m| rule_maps_equal(&m, &ip_map))
-                    .unwrap_or(false);
-                if unchanged {
-                    tracing::debug!("hot-reload: no change");
-                } else {
-                    let count = ip_map.len();
-                    if let Ok(mut m) = self.rules.write() {
-                        *m = ip_map;
-                    }
-                    tracing::info!(count, "hot-reload: rules updated");
-                }
-            }
-            Err(e) => {
-                self.last_reload.store(last, Ordering::Release);
-                tracing::warn!(error = %e, "hot-reload: failed (keeping old rules)");
-            }
-        }
+    /// Handle to the rules directory path — shared with the reloader thread.
+    pub fn rules_dir_handle(&self) -> Arc<PathBuf> {
+        self.rules_dir.clone()
     }
 
     fn get_rules_for_ip(&self, ip: &str) -> Option<Arc<FilterRules>> {
         self.rules.read().ok()?.get(ip).cloned()
+    }
+}
+
+/// Re-read the rules directory and swap the in-memory map if anything changed.
+/// Invoked by the background reloader thread (periodic or SIGHUP-triggered).
+///
+/// - If the map is identical to what's already loaded → debug log, no swap.
+/// - If `load_rules_from_dir` errors (directory missing / unreadable) → warn,
+///   keep current rules.
+/// - Individual broken TOML files are skipped with WARN inside
+///   `load_rules_from_dir` (per-file fail-soft) and don't affect the rest.
+pub fn reload_rules(rules: &RwLock<HashMap<String, Arc<FilterRules>>>, dir: &Path) {
+    match load_rules_from_dir(dir) {
+        Ok(ip_map) => {
+            let unchanged = rules
+                .read()
+                .ok()
+                .map(|m| rule_maps_equal(&m, &ip_map))
+                .unwrap_or(false);
+            if unchanged {
+                tracing::debug!("hot-reload: no change");
+            } else {
+                let count = ip_map.len();
+                if let Ok(mut m) = rules.write() {
+                    *m = ip_map;
+                }
+                tracing::info!(count, "hot-reload: rules updated");
+            }
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "hot-reload: failed (keeping old rules)");
+        }
     }
 }
 
@@ -148,13 +141,6 @@ fn rule_maps_equal(
         Some(vb) => **va == **vb,
         None => false,
     })
-}
-
-fn now_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
 }
 
 /// Send a gRPC error response and return an error that aborts the request.
@@ -226,8 +212,6 @@ impl ProxyHttp for SolanaGrpcProxy {
 
         let ip = get_client_ip(session);
         ctx.client_ip = ip.clone();
-
-        self.maybe_reload();
 
         // Check if IP has rules configured
         let Some(rules) = self.get_rules_for_ip(&ip) else {

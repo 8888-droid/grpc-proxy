@@ -58,34 +58,62 @@ fn main() {
         }
     };
 
-    // SIGHUP → force rules hot-reload (Unix only).
+    // SIGHUP → trigger immediate rules hot-reload (Unix only).
     //
-    // CRITICAL: Signals::new() installs a sigaction handler. We MUST install
-    // it here in the main thread, BEFORE server.run_forever() starts. If we
-    // deferred it to a spawned thread, a SIGHUP arriving before the thread
-    // had a chance to run would hit the default action (terminate) and
-    // kill the process — this was observed when running via SSH where tty
-    // hangup fires early.
+    // CRITICAL: Signals::new() installs a sigaction handler. We install it
+    // here in the main thread BEFORE spawning the signal-watcher thread so
+    // that SIGHUP arriving early (e.g. tty hangup when running via SSH) is
+    // caught by our handler instead of the default (terminate).
+    #[cfg(unix)]
+    let sighup_signals = {
+        use signal_hook::{consts::SIGHUP, iterator::Signals};
+        Signals::new([SIGHUP]).expect("register SIGHUP handler")
+    };
+
+    // Background hot-reload: a dedicated thread re-reads rules_dir every
+    // `reload_interval` *regardless of traffic*. SIGHUP wakes it up early.
     //
-    // signal-hook uses sigaction — the handler is process-global, so
-    // registering here protects the whole process immediately.
+    // Channel bound = 1: if a trigger is already queued, drop extras — one
+    // reload covers any number of pending signals.
+    let (reload_tx, reload_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    {
+        let rules = proxy.rules_handle();
+        let dir = proxy.rules_dir_handle();
+        let interval = config.reload_interval;
+        std::thread::Builder::new()
+            .name("rules-reloader".to_string())
+            .spawn(move || {
+                loop {
+                    match reload_rx.recv_timeout(interval) {
+                        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            proxy::reload_rules(&rules, &dir);
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })
+            .expect("spawn rules-reloader thread");
+    }
+
     #[cfg(unix)]
     {
-        use signal_hook::{consts::SIGHUP, iterator::Signals};
-        let signals = Signals::new([SIGHUP]).expect("register SIGHUP handler");
-        let reload_trigger = proxy.last_reload_handle();
+        let tx = reload_tx.clone();
+        let mut signals = sighup_signals;
         std::thread::Builder::new()
             .name("sighup-handler".to_string())
             .spawn(move || {
-                use std::sync::atomic::Ordering;
-                let mut signals = signals;
                 for _ in signals.forever() {
-                    tracing::info!("SIGHUP received — forcing rules hot-reload");
-                    reload_trigger.store(0, Ordering::Release);
+                    tracing::info!("SIGHUP received — triggering rules reload");
+                    let _ = tx.try_send(()); // non-blocking: drop if already queued
                 }
             })
             .expect("spawn sighup-handler thread");
     }
+
+    // reload_tx is kept alive implicitly — the sighup thread owns a clone,
+    // and the original binds for the program lifetime. Drop would cause the
+    // reloader to exit on Disconnected.
+    let _reload_tx = reload_tx;
 
     let mut server = Server::new(None).expect("create pingora server");
     server.bootstrap();
