@@ -1,0 +1,39 @@
+[Unit]
+Description=solana-grpc-proxy (Pingora-based gRPC proxy for Yellowstone)
+After=network.target
+
+[Service]
+Type=forking
+PIDFile=/var/run/solana-grpc-proxy/pingora.pid
+
+# Daemon mode so systemd can use PIDFile= (Type=forking).
+# Make sure config.toml has:
+#   pid_file = "/var/run/solana-grpc-proxy/pingora.pid"
+ExecStart=/opt/solana-grpc-proxy/bin/solana-grpc-proxy \
+    --daemon \
+    -c /etc/solana-grpc-proxy/config.toml
+
+# Zero-downtime upgrade:
+#   1. Start new process with --upgrade (it picks up FDs from the old one)
+#   2. SIGQUIT the old process so it hands FDs over and exits gracefully
+# Note: $MAINPID is expanded by systemd, not by the shell.
+ExecReload=/bin/sh -c '/opt/solana-grpc-proxy/bin/solana-grpc-proxy \
+    --daemon --upgrade \
+    -c /etc/solana-grpc-proxy/config.toml \
+    && kill -QUIT $MAINPID'
+
+# Make sure systemd targets only the MainPID (tracked via PIDFile).
+# Otherwise it would nuke the whole cgroup — including the replacement
+# process we just spawned during ExecReload.
+KillMode=process
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+Restart=on-failure
+RestartSec=5
+
+# Allow upgrade_sock (/tmp/pingora_upgrade.sock) and PID dir.
+RuntimeDirectory=solana-grpc-proxy
+
+[Install]
+WantedBy=multi-user.target

@@ -33,3 +33,7 @@ upstream_connection_timeout = "5s"
 # tls_listen = "0.0.0.0:10443"
 # tls_cert = "/path/to/cert.pem"
 # tls_key = "/path/to/key.pem"
+
+# PID file path when running with --daemon. Required for systemd Type=forking.
+# If unset, Pingora's default (/tmp/pingora.pid) is used.
+# pid_file = "/var/run/solana-grpc-proxy/pingora.pid"

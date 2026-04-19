@@ -30,6 +30,13 @@ struct Args {
     /// starting this one with --upgrade. See README for the full flow.
     #[arg(long)]
     upgrade: bool,
+
+    /// Daemonize — fork into the background and write a PID file.
+    /// PID file path comes from `pid_file` in config.toml, or Pingora's
+    /// default (/tmp/pingora.pid) if not set. Required for systemd
+    /// Type=forking with PIDFile=.
+    #[arg(long)]
+    daemon: bool,
 }
 
 fn main() {
@@ -105,13 +112,21 @@ fn main() {
             .expect("spawn sighup-handler thread");
     }
 
-    // Build Pingora's Opt from our CLI. We only surface --upgrade for now;
-    // other Pingora flags (daemon, test, nocapture) stay at Default.
+    // Build Pingora's Opt (surfacing --upgrade and --daemon from our CLI).
     let pingora_opt = pingora::server::configuration::Opt {
         upgrade: args.upgrade,
+        daemon: args.daemon,
         ..Default::default()
     };
-    let mut server = Server::new(Some(pingora_opt)).expect("create pingora server");
+
+    // Build ServerConf — override pid_file path if configured. Otherwise
+    // Pingora uses its default (/tmp/pingora.pid).
+    let mut server_conf = pingora::server::configuration::ServerConf::default();
+    if let Some(pid) = &config.pid_file {
+        server_conf.pid_file = pid.clone();
+    }
+
+    let mut server = Server::new_with_opt_and_conf(Some(pingora_opt), server_conf);
     server.bootstrap();
 
     let listen_addr = config.listen.clone();

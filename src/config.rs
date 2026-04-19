@@ -66,6 +66,12 @@ pub struct Config {
     /// Path to TLS private key (PEM)
     #[serde(default)]
     pub tls_key: Option<String>,
+
+    /// Path to the PID file when running with --daemon (default
+    /// Pingora value: "/tmp/pingora.pid"). Used by systemd units to track
+    /// the MainPID across graceful upgrades.
+    #[serde(default)]
+    pub pid_file: Option<String>,
 }
 
 fn default_reload_interval() -> Duration {
