@@ -111,14 +111,16 @@ impl SolanaGrpcProxy {
 ///
 /// `source` is a short label ("event" / "poll" / "sighup") used in the log.
 pub fn reload_rules(rules: &ArcSwap<RulesMap>, dir: &Path, source: &str) {
+    eprintln!("[DIAG] reload_rules ENTER source={source}");
     match load_rules_from_dir(dir) {
         Ok(new_map) => {
             let current = rules.load();
             let current_len = current.len();
             let new_len = new_map.len();
             let unchanged = **current == new_map;
-            // Release the load Guard before the store so ArcSwap doesn't
-            // keep the old Arc alive longer than necessary.
+            eprintln!(
+                "[DIAG] reload_rules source={source} current_len={current_len} new_len={new_len} unchanged={unchanged}"
+            );
             drop(current);
 
             if unchanged {
@@ -127,13 +129,11 @@ pub fn reload_rules(rules: &ArcSwap<RulesMap>, dir: &Path, source: &str) {
                 );
                 return;
             }
-            // DIAGNOSTIC: emit via 3 channels to isolate which one actually
-            // reaches the terminal. Observed in prod: count swaps silently
-            // (no INFO logged) but subsequent 'no change' shows count=new_len.
             eprintln!(
-                "[STDERR] hot-reload: rules updated (source={source}, count={new_len}, was={current_len})"
+                "[DIAG] BEFORE STORE: source={source} new_len={new_len} current_len={current_len}"
             );
             rules.store(Arc::new(new_map));
+            eprintln!("[DIAG] AFTER STORE");
             tracing::info!(
                 "hot-reload: rules updated (source={source}, count={new_len}, was={current_len})"
             );
