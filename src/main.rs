@@ -61,6 +61,8 @@ fn main() {
         .init();
 
     tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        pid = std::process::id(),
         listen = %config.listen,
         upstream = %config.upstream,
         rules_dir = ?config.rules_dir,
