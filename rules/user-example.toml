@@ -1,0 +1,100 @@
+# Per-IP rules for solana-grpc-proxy.
+#
+# Filename = client IP address (without port).
+# Example: if the client connects from 203.0.113.42,
+#          rename this file to  203.0.113.42.toml
+#
+# Place the file in the directory specified by `rules_dir` in config.toml.
+# Rules are hot-reloaded every `reload_interval` (default 30s) — no restart needed.
+#
+# Any IP without a matching .toml file is rejected with gRPC PERMISSION_DENIED.
+
+# ---------------------------------------------------------------------------
+# Connection limit
+# ---------------------------------------------------------------------------
+# Max concurrent Subscribe streams from this IP.
+# Shared across HTTP and HTTPS listeners (counted by IP, not by port).
+# 0 = unlimited.
+max_connections = 5
+
+# ---------------------------------------------------------------------------
+# Accounts subscription filter
+# ---------------------------------------------------------------------------
+[accounts]
+account_max    = 40    # max accounts in a single subscribe (default 100)
+owner_max      = 20    # max owner filters (default 20)
+data_slice_max = 2     # max data slices (default 2)
+
+# Blacklisted accounts — subscribe mentioning any of these will be rejected.
+account_reject = [
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+]
+
+# Blacklisted owner programs.
+owner_reject = [
+    "11111111111111111111111111111111",
+]
+
+# ---------------------------------------------------------------------------
+# Transactions subscription filter
+# ---------------------------------------------------------------------------
+[transactions]
+account_include_max  = 30    # max accounts in account_include (default 100)
+account_exclude_max  = 20    # max accounts in account_exclude (default 100)
+account_required_max = 40    # max accounts in account_required (default 100)
+
+account_include_reject = [
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+]
+
+# ---------------------------------------------------------------------------
+# Blocks subscription filter
+# ---------------------------------------------------------------------------
+[blocks]
+account_include_max    = 20     # max accounts filter in blocks (default 20)
+include_accounts       = false  # allow account data in blocks?
+include_entries        = false  # allow entry data in blocks?
+include_transactions   = true   # allow transaction data in blocks?
+
+# Allow blocks subscribe with empty account_include (firehose / raw stream).
+# true (default)  = client may subscribe to all blocks without any account filter
+# false           = client MUST specify at least one account in account_include
+account_include_any    = true
+
+account_include_reject = [
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+]
+
+# ---------------------------------------------------------------------------
+# Blocks meta subscription
+# ---------------------------------------------------------------------------
+[blocks_meta]
+max = 10   # max concurrent blocks_meta subscriptions (0 = unlimited)
+
+# ---------------------------------------------------------------------------
+# Entry subscription
+# ---------------------------------------------------------------------------
+[entry]
+max = 10   # max concurrent entry subscriptions (0 = unlimited)
+
+# ---------------------------------------------------------------------------
+# Transactions status subscription filter
+# ---------------------------------------------------------------------------
+[transactions_status]
+account_include_max  = 20
+account_exclude_max  = 20
+account_required_max = 20
+
+account_include_reject = [
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+]
+
+# ---------------------------------------------------------------------------
+# Churn protection (anti-abuse for rapid subscription updates)
+# ---------------------------------------------------------------------------
+# Limits how often a client can send new SubscribeRequest on the same stream.
+# If exceeded, the stream is closed with gRPC RESOURCE_EXHAUSTED.
+# Set max_updates = 0 to disable.
+[churn]
+max_updates = 20    # max SubscribeRequest messages per window
+window_secs = 10    # sliding window in seconds

@@ -24,6 +24,9 @@ account_include_max = 20
 include_accounts = false
 include_entries = false
 include_transactions = true
+# Allow blocks subscribe with empty account_include (firehose).
+# false = reject — client must provide at least one account filter.
+account_include_any = true
 account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
 
 [blocks_meta]
