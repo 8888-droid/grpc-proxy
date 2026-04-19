@@ -1,0 +1,8 @@
+* text=auto
+
+# Linux-bound files — always LF, regardless of host OS.
+# Shell scripts with CRLF fail with "bad interpreter" on Linux.
+*.sh          text eol=lf
+*.service     text eol=lf
+*.patch       text eol=lf
+patches/**    text eol=lf
