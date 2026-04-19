@@ -1,4 +1,12 @@
 # solana-grpc-proxy configuration
+#
+# Zero-downtime binary upgrade (Unix only):
+#   1. Replace the binary on disk
+#   2. Start the new one with --upgrade (it will wait on /tmp/pingora_upgrade.sock)
+#      $ solana-grpc-proxy --upgrade -c config.toml &
+#   3. Tell the old one to hand over its listening sockets:
+#      $ kill -QUIT $OLD_PID
+#   4. Active gRPC streams keep flowing; old process exits after ~5s.
 
 listen = "0.0.0.0:10000"
 upstream = "127.0.0.1:11000"

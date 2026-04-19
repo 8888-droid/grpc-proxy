@@ -23,6 +23,12 @@ struct Args {
     /// Path to config.toml
     #[arg(short, long, default_value = "config.toml")]
     config: String,
+
+    /// Zero-downtime upgrade — pick up listening FDs from the old process
+    /// via /tmp/pingora_upgrade.sock. Send SIGQUIT to the old process after
+    /// starting this one with --upgrade. See README for the full flow.
+    #[arg(long)]
+    upgrade: bool,
 }
 
 fn main() {
@@ -98,7 +104,13 @@ fn main() {
             .expect("spawn sighup-handler thread");
     }
 
-    let mut server = Server::new(None).expect("create pingora server");
+    // Build Pingora's Opt from our CLI. We only surface --upgrade for now;
+    // other Pingora flags (daemon, test, nocapture) stay at Default.
+    let pingora_opt = pingora::server::configuration::Opt {
+        upgrade: args.upgrade,
+        ..Default::default()
+    };
+    let mut server = Server::new(Some(pingora_opt)).expect("create pingora server");
     server.bootstrap();
 
     let listen_addr = config.listen.clone();
