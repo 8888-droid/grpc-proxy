@@ -91,10 +91,12 @@ fn main() {
 
     // Spawn the filesystem watcher (notify + polling fallback + debounce).
     // Reacts to rules_dir changes in <300ms on local FS; polls every
-    // `reload_interval` as a fallback for network mounts.
+    // `reload_interval` as a fallback for network mounts. Also evicts
+    // active streams whose IP rules file was removed.
     watcher::spawn(
         proxy.rules_dir_handle(),
         proxy.rules_handle(),
+        proxy.evict_registry_handle(),
         config.reload_interval,
     );
 
@@ -104,13 +106,14 @@ fn main() {
     {
         let rules = proxy.rules_handle();
         let dir = proxy.rules_dir_handle();
+        let registry = proxy.evict_registry_handle();
         let mut signals = sighup_signals;
         std::thread::Builder::new()
             .name("sighup-handler".to_string())
             .spawn(move || {
                 for _ in signals.forever() {
                     tracing::info!("SIGHUP received — forcing rules reload");
-                    watcher::force_reload(&rules, dir.as_path());
+                    watcher::force_reload(&rules, &registry, dir.as_path());
                 }
             })
             .expect("spawn sighup-handler thread");

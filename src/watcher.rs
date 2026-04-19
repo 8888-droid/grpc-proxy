@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::proxy::{reload_rules, RulesMap};
+use crate::proxy::{reload_rules, EvictRegistry, RulesMap};
 
 /// How long to keep draining further events after the first one before
 /// committing the reload — coalesces editor rename/replace bursts.
@@ -41,15 +41,21 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 pub fn spawn(
     dir: Arc<PathBuf>,
     target: Arc<ArcSwap<RulesMap>>,
+    evict_registry: EvictRegistry,
     poll_interval: Duration,
 ) {
     thread::Builder::new()
         .name("rules-watcher".into())
-        .spawn(move || run(dir, target, poll_interval))
+        .spawn(move || run(dir, target, evict_registry, poll_interval))
         .expect("spawn rules-watcher thread");
 }
 
-fn run(dir: Arc<PathBuf>, target: Arc<ArcSwap<RulesMap>>, poll_interval: Duration) {
+fn run(
+    dir: Arc<PathBuf>,
+    target: Arc<ArcSwap<RulesMap>>,
+    evict_registry: EvictRegistry,
+    poll_interval: Duration,
+) {
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
 
     let mut watcher: RecommendedWatcher = match notify::recommended_watcher(tx) {
@@ -81,13 +87,13 @@ fn run(dir: Arc<PathBuf>, target: Arc<ArcSwap<RulesMap>>, poll_interval: Duratio
                     continue;
                 }
                 drain_debounce(&rx);
-                reload_rules(&target, dir.as_path(), "event");
+                reload_rules(&target, &evict_registry, dir.as_path(), "event");
             }
             Ok(Err(e)) => {
                 tracing::warn!(error = %e, "watcher error");
             }
             Err(RecvTimeoutError::Timeout) => {
-                reload_rules(&target, dir.as_path(), "poll");
+                reload_rules(&target, &evict_registry, dir.as_path(), "poll");
             }
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -121,6 +127,10 @@ fn is_interesting(kind: &EventKind) -> bool {
 /// Called directly from the SIGHUP thread — no channel needed because
 /// `ArcSwap::store` is atomic and reload_rules is safe to call from any
 /// thread concurrently.
-pub fn force_reload(rules: &ArcSwap<RulesMap>, dir: &Path) {
-    reload_rules(rules, dir, "sighup");
+pub fn force_reload(
+    rules: &ArcSwap<RulesMap>,
+    evict_registry: &EvictRegistry,
+    dir: &Path,
+) {
+    reload_rules(rules, evict_registry, dir, "sighup");
 }

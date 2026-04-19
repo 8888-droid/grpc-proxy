@@ -17,15 +17,15 @@ use pingora::protocols::l4::socket::SocketAddr;
 use pingora::proxy::FailToProxy;
 use pingora::upstreams::peer::ALPN;
 use pingora_limits::inflight::{Guard, Inflight};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 const SUBSCRIBE_PATH: &str = "/geyser.Geyser/Subscribe";
 
 pub struct RequestCtx {
     pub client_ip: String,
-    pub rules: Option<Arc<FilterRules>>,
     #[allow(dead_code)]
     pub guard: Option<Guard>,
     /// True if we already wrote a response and the request should terminate
@@ -40,30 +40,39 @@ pub struct RequestCtx {
     pub churn_count: u32,
     /// When the current churn window started (None = no updates yet).
     pub churn_window_start: Option<std::time::Instant>,
+    /// Set to true by reload_rules() when this stream's IP rules file was
+    /// deleted. Checked on every body frame (request and response) — if
+    /// set, the stream is torn down with PERMISSION_DENIED.
+    pub evict_flag: Arc<AtomicBool>,
 }
 
 impl Default for RequestCtx {
     fn default() -> Self {
         Self {
             client_ip: String::new(),
-            rules: None,
             guard: None,
             response_sent: false,
             pending_frame: bytes::BytesMut::new(),
             churn_count: 0,
             churn_window_start: None,
+            evict_flag: Arc::new(AtomicBool::new(false)),
         }
     }
 }
 
 pub type RulesMap = HashMap<String, Arc<FilterRules>>;
 pub type SharedRules = Arc<ArcSwap<RulesMap>>;
+/// IP → list of weak refs to evict-flags of currently active sessions from
+/// that IP. When `<IP>.toml` is deleted, `reload_rules` sets each flag to
+/// true; sessions see it on their next body frame and tear themselves down.
+pub type EvictRegistry = Arc<Mutex<HashMap<String, Vec<Weak<AtomicBool>>>>>;
 
 pub struct SolanaGrpcProxy {
     pub config: Config,
     rules: SharedRules,
     rules_dir: Arc<PathBuf>,
     inflight: Inflight,
+    evict_registry: EvictRegistry,
 }
 
 impl SolanaGrpcProxy {
@@ -80,6 +89,7 @@ impl SolanaGrpcProxy {
             rules: Arc::new(ArcSwap::from_pointee(rules)),
             rules_dir,
             inflight: Inflight::new(),
+            evict_registry: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -94,8 +104,24 @@ impl SolanaGrpcProxy {
         self.rules_dir.clone()
     }
 
+    /// Handle to the evict registry — shared with the watcher thread so it
+    /// can set eviction flags when a rules file disappears.
+    pub fn evict_registry_handle(&self) -> EvictRegistry {
+        self.evict_registry.clone()
+    }
+
     fn get_rules_for_ip(&self, ip: &str) -> Option<Arc<FilterRules>> {
         self.rules.load().get(ip).cloned()
+    }
+
+    /// Register a new session's evict-flag under its client IP so
+    /// reload_rules can signal teardown on file removal.
+    fn register_evict_flag(&self, ip: &str, flag: &Arc<AtomicBool>) {
+        if let Ok(mut reg) = self.evict_registry.lock() {
+            reg.entry(ip.to_string())
+                .or_default()
+                .push(Arc::downgrade(flag));
+        }
     }
 }
 
@@ -108,15 +134,35 @@ impl SolanaGrpcProxy {
 ///   keep the current map.
 /// - Individual broken TOML files are skipped with WARN inside
 ///   `load_rules_from_dir` (per-file fail-soft) and don't affect the rest.
+/// - For any IP present in the old map but missing from the new one, every
+///   active session's evict-flag is set so the next body frame tears it
+///   down with PERMISSION_DENIED.
 ///
 /// `source` is a short label ("event" / "poll" / "sighup") used in the log.
-pub fn reload_rules(rules: &ArcSwap<RulesMap>, dir: &Path, source: &str) {
+pub fn reload_rules(
+    rules: &ArcSwap<RulesMap>,
+    evict_registry: &Mutex<HashMap<String, Vec<Weak<AtomicBool>>>>,
+    dir: &Path,
+    source: &str,
+) {
     match load_rules_from_dir(dir) {
         Ok(new_map) => {
             let current = rules.load();
             let current_len = current.len();
             let new_len = new_map.len();
             let unchanged = **current == new_map;
+
+            // Compute IPs present before but not now (only if something changed).
+            let removed_ips: Vec<String> = if unchanged {
+                Vec::new()
+            } else {
+                let new_keys: HashSet<&String> = new_map.keys().collect();
+                current
+                    .keys()
+                    .filter(|k| !new_keys.contains(k))
+                    .cloned()
+                    .collect()
+            };
             // Release the load Guard before the store so ArcSwap doesn't
             // keep the old Arc alive longer than necessary.
             drop(current);
@@ -131,6 +177,34 @@ pub fn reload_rules(rules: &ArcSwap<RulesMap>, dir: &Path, source: &str) {
             tracing::info!(
                 "hot-reload: rules updated (source={source}, count={new_len}, was={current_len})"
             );
+
+            // Evict active sessions for removed IPs.
+            if !removed_ips.is_empty() {
+                if let Ok(mut reg) = evict_registry.lock() {
+                    for ip in &removed_ips {
+                        if let Some(flags) = reg.remove(ip) {
+                            let mut evicted = 0usize;
+                            for weak in flags {
+                                if let Some(flag) = weak.upgrade() {
+                                    flag.store(true, Ordering::Release);
+                                    evicted += 1;
+                                }
+                            }
+                            if evicted > 0 {
+                                tracing::info!(
+                                    "evicted {evicted} active stream(s) for removed IP {ip}"
+                                );
+                            }
+                        }
+                    }
+                    // Opportunistic cleanup of dangling Weaks from other IPs
+                    // whose sessions have already dropped.
+                    reg.retain(|_, flags| {
+                        flags.retain(|w| w.strong_count() > 0);
+                        !flags.is_empty()
+                    });
+                }
+            }
         }
         Err(e) => {
             tracing::warn!(
@@ -248,7 +322,12 @@ impl ProxyHttp for SolanaGrpcProxy {
             ctx.guard = Some(guard);
         }
 
-        ctx.rules = Some(rules);
+        // Register this session's evict-flag so reload_rules() can signal
+        // teardown if the IP's rules file is deleted. The flag's Arc lives
+        // in ctx; registry stores only a Weak, so drop(ctx) at stream end
+        // cleans up automatically.
+        self.register_evict_flag(&ip, &ctx.evict_flag);
+
         Ok(false)
     }
 
@@ -285,9 +364,42 @@ impl ProxyHttp for SolanaGrpcProxy {
     where
         Self::CTX: Send + Sync,
     {
-        let Some(rules) = ctx.rules.clone() else {
-            return Ok(());
+        // Fast-path eviction check: if reload_rules() flipped our flag,
+        // tear down the stream with PERMISSION_DENIED — the admin deleted
+        // our IP's rules file while we were streaming.
+        if ctx.evict_flag.load(Ordering::Acquire) {
+            tracing::warn!(
+                client_ip = %ctx.client_ip,
+                "rules revoked — terminating stream (request body)"
+            );
+            return reject_body(
+                session,
+                ctx,
+                body,
+                GRPC_STATUS_PERMISSION_DENIED,
+                "rules for this IP have been revoked",
+            )
+            .await;
+        }
+
+        // Re-resolve rules on every body chunk. If the IP is no longer in
+        // the map (e.g. file removed but watcher didn't flip evict_flag yet
+        // because of a race), treat it same as evict: tear down.
+        let Some(rules) = self.get_rules_for_ip(&ctx.client_ip) else {
+            tracing::warn!(
+                client_ip = %ctx.client_ip,
+                "rules gone mid-stream — terminating"
+            );
+            return reject_body(
+                session,
+                ctx,
+                body,
+                GRPC_STATUS_PERMISSION_DENIED,
+                "rules for this IP have been revoked",
+            )
+            .await;
         };
+
         let Some(buf) = body.as_ref() else {
             return Ok(());
         };
@@ -430,6 +542,42 @@ impl ProxyHttp for SolanaGrpcProxy {
         }
 
         Ok(())
+    }
+
+    /// For Subscribe streams the client often sends one SubscribeRequest and
+    /// then only reads — so relying on `request_body_filter` alone wouldn't
+    /// detect rule revocations. Upstream streaming frames come through here
+    /// thousands of times per second for Yellowstone, so we check the
+    /// eviction flag on every one and tear the stream down within ~1ms of
+    /// the rules file being deleted.
+    fn response_body_filter(
+        &self,
+        session: &mut Session,
+        body: &mut Option<Bytes>,
+        _end_of_stream: bool,
+        ctx: &mut Self::CTX,
+    ) -> Result<Option<std::time::Duration>>
+    where
+        Self::CTX: Send + Sync,
+    {
+        if ctx.evict_flag.load(Ordering::Acquire) {
+            tracing::warn!(
+                client_ip = %ctx.client_ip,
+                "rules revoked — terminating stream (response body)"
+            );
+            // Drop the upstream body, stop keepalive, return error so
+            // Pingora closes the downstream h2 stream with the gRPC-style
+            // trailers our fail_to_proxy will attach.
+            *body = None;
+            session.set_keepalive(None);
+            ctx.response_sent = true;
+            return Err(Error::because(
+                ErrorType::ConnectionClosed,
+                "rules revoked mid-stream",
+                Error::new(ErrorType::HTTPStatus(200)),
+            ));
+        }
+        Ok(None)
     }
 
     async fn upstream_peer(
