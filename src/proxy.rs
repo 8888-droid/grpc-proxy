@@ -127,9 +127,18 @@ pub fn reload_rules(rules: &ArcSwap<RulesMap>, dir: &Path, source: &str) {
                 );
                 return;
             }
+            // DIAGNOSTIC: emit via 3 channels to isolate which one actually
+            // reaches the terminal. Observed in prod: count swaps silently
+            // (no INFO logged) but subsequent 'no change' shows count=new_len.
+            eprintln!(
+                "[STDERR] hot-reload: rules updated (source={source}, count={new_len}, was={current_len})"
+            );
             rules.store(Arc::new(new_map));
             tracing::info!(
                 "hot-reload: rules updated (source={source}, count={new_len}, was={current_len})"
+            );
+            tracing::warn!(
+                "hot-reload DIAG: rules updated via WARN (source={source}, count={new_len}, was={current_len})"
             );
         }
         Err(e) => {
