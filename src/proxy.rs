@@ -114,20 +114,27 @@ pub fn reload_rules(rules: &ArcSwap<RulesMap>, dir: &Path, source: &str) {
     match load_rules_from_dir(dir) {
         Ok(new_map) => {
             let current = rules.load();
-            if **current == new_map {
-                tracing::debug!(source, count = new_map.len(), "hot-reload: no change");
+            let current_len = current.len();
+            let new_len = new_map.len();
+            let unchanged = **current == new_map;
+            // Release the load Guard before the store so ArcSwap doesn't
+            // keep the old Arc alive longer than necessary.
+            drop(current);
+
+            if unchanged {
+                tracing::debug!(
+                    "hot-reload: no change (source={source}, count={new_len})"
+                );
                 return;
             }
-            let count = new_map.len();
-            let was = current.len();
             rules.store(Arc::new(new_map));
-            tracing::info!(source, count, was, "hot-reload: rules updated");
+            tracing::info!(
+                "hot-reload: rules updated (source={source}, count={new_len}, was={current_len})"
+            );
         }
         Err(e) => {
             tracing::warn!(
-                source,
-                error = %e,
-                "hot-reload: failed (keeping old rules)"
+                "hot-reload: failed (keeping old rules) (source={source}, error={e})"
             );
         }
     }
