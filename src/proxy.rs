@@ -44,6 +44,10 @@ pub struct RequestCtx {
     /// deleted. Checked on every body frame (request and response) — if
     /// set, the stream is torn down with PERMISSION_DENIED.
     pub evict_flag: Arc<AtomicBool>,
+    /// True only for `/geyser.Geyser/Subscribe`. Body hooks short-circuit
+    /// on `false` so non-Subscribe unary RPCs (e.g. `GetVersion`) aren't
+    /// tripped by the rules-lookup logic that expects `client_ip` to be set.
+    pub is_subscribe: bool,
 }
 
 impl Default for RequestCtx {
@@ -56,6 +60,7 @@ impl Default for RequestCtx {
             churn_count: 0,
             churn_window_start: None,
             evict_flag: Arc::new(AtomicBool::new(false)),
+            is_subscribe: false,
         }
     }
 }
@@ -280,6 +285,7 @@ impl ProxyHttp for SolanaGrpcProxy {
             // Non-Subscribe requests pass through to upstream as-is
             return Ok(false);
         }
+        ctx.is_subscribe = true;
 
         let ip = get_client_ip(session);
         ctx.client_ip = ip.clone();
@@ -364,6 +370,14 @@ impl ProxyHttp for SolanaGrpcProxy {
     where
         Self::CTX: Send + Sync,
     {
+        // Body hook fires for every request, but our rules/evict logic only
+        // makes sense for Subscribe streams — `client_ip` isn't set and no
+        // evict-flag is registered for non-Subscribe RPCs, so the lookup
+        // below would wrongly reject them.
+        if !ctx.is_subscribe {
+            return Ok(());
+        }
+
         // Fast-path eviction check: if reload_rules() flipped our flag,
         // tear down the stream with PERMISSION_DENIED — the admin deleted
         // our IP's rules file while we were streaming.
@@ -560,6 +574,9 @@ impl ProxyHttp for SolanaGrpcProxy {
     where
         Self::CTX: Send + Sync,
     {
+        if !ctx.is_subscribe {
+            return Ok(None);
+        }
         if ctx.evict_flag.load(Ordering::Acquire) {
             tracing::warn!(
                 client_ip = %ctx.client_ip,
