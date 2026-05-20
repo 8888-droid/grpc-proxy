@@ -41,7 +41,7 @@ max = 10
 # 0 = no limit.
 [churn]
 max_updates = 20       # max SubscribeRequest messages per window
-window_secs = 10       # sliding window length in seconds
+window_secs = 10       # fixed window length in seconds (counter resets when window expires)
 
 [transactions_status]
 account_include_max = 20

@@ -97,4 +97,4 @@ account_include_reject = [
 # Set max_updates = 0 to disable.
 [churn]
 max_updates = 20    # max SubscribeRequest messages per window
-window_secs = 10    # sliding window in seconds
+window_secs = 10    # fixed window in seconds (counter resets when window expires)

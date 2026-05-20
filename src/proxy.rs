@@ -511,7 +511,8 @@ impl ProxyHttp for SolanaGrpcProxy {
             }
 
             // Per-stream churn protection: limit how often a client can
-            // update their subscription within a sliding window.
+            // update their subscription within a fixed time window
+            // (counter resets when the window expires; not a sliding window).
             if rules.max_updates_per_window > 0 {
                 let now = std::time::Instant::now();
                 let window = std::time::Duration::from_secs(rules.churn_window_secs.max(1) as u64);

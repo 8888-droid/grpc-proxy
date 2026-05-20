@@ -47,7 +47,8 @@ pub struct FilterRules {
     /// Maximum number of SubscribeRequest updates per stream within
     /// `churn_window_secs`. 0 = no limit.
     pub max_updates_per_window: i64,
-    /// Time window (seconds) for churn protection. Default 10s.
+    /// Fixed window (seconds) for churn protection — counter resets after
+    /// window expires. Default 10s.
     pub churn_window_secs: i64,
 }
 
