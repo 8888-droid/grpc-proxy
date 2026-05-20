@@ -74,6 +74,13 @@ pub struct Config {
     /// the MainPID across graceful upgrades.
     #[serde(default)]
     pub pid_file: Option<String>,
+
+    /// Path to subscriptions audit log file (JSON Lines, append-only).
+    /// One record is written per successfully validated SubscribeRequest
+    /// (after connection-limit, validation, and churn checks pass).
+    /// If unset, subscription logging is disabled.
+    #[serde(default)]
+    pub subscriptions_log: Option<PathBuf>,
 }
 
 fn default_reload_interval() -> Duration {

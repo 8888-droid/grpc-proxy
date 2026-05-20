@@ -7,6 +7,7 @@ use crate::grpc::{
 };
 use crate::protobuf::MAX_BODY_SIZE;
 use crate::rules::{load_rules_from_dir, FilterRules};
+use crate::sub_log::SubscriptionWriter;
 use crate::validator::validate_subscribe_request;
 
 use arc_swap::ArcSwap;
@@ -78,10 +79,14 @@ pub struct SolanaGrpcProxy {
     rules_dir: Arc<PathBuf>,
     inflight: Inflight,
     evict_registry: EvictRegistry,
+    sub_writer: Option<Arc<SubscriptionWriter>>,
 }
 
 impl SolanaGrpcProxy {
-    pub fn new(config: Config) -> Result<Self, String> {
+    pub fn new(
+        config: Config,
+        sub_writer: Option<Arc<SubscriptionWriter>>,
+    ) -> Result<Self, String> {
         let rules_dir = Arc::new(config.rules_dir.clone());
         let rules = load_rules_from_dir(&rules_dir)?;
         tracing::info!(
@@ -95,6 +100,7 @@ impl SolanaGrpcProxy {
             rules_dir,
             inflight: Inflight::new(),
             evict_registry: Arc::new(Mutex::new(HashMap::new())),
+            sub_writer,
         })
     }
 
@@ -550,6 +556,14 @@ impl ProxyHttp for SolanaGrpcProxy {
                         }
                     }
                 }
+            }
+
+            // All checks passed — best-effort audit log. Hot path is CPU-only
+            // (parse + serde_json + try_send into a bounded channel); the I/O
+            // runs in the sub-log-writer OS thread. On backpressure the record
+            // is dropped with a tracing::warn!, never blocks the client.
+            if let Some(writer) = &self.sub_writer {
+                writer.log(&ctx.client_ip, &proto_buf);
             }
 
             // Consume the validated frame from the buffer

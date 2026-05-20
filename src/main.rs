@@ -4,6 +4,7 @@ mod metrics_service;
 mod protobuf;
 mod proxy;
 mod rules;
+mod sub_log;
 mod validator;
 mod watcher;
 
@@ -16,6 +17,8 @@ use pingora::listeners::tls::TlsSettings;
 use pingora::prelude::*;
 use pingora::services::listening::Service;
 use proxy::SolanaGrpcProxy;
+use std::sync::Arc;
+use sub_log::SubscriptionWriter;
 
 #[derive(Parser, Debug)]
 #[command(name = "solana-grpc-proxy")]
@@ -69,7 +72,26 @@ fn main() {
         "starting solana-grpc-proxy"
     );
 
-    let proxy = match SolanaGrpcProxy::new(config.clone()) {
+    // Optional subscriptions audit log. Best-effort, runs in a dedicated OS
+    // thread so I/O latency never reaches the client hot path.
+    let sub_writer = match &config.subscriptions_log {
+        Some(path) => match SubscriptionWriter::spawn(path) {
+            Ok(w) => {
+                tracing::info!(path = %path.display(), "subscriptions log enabled");
+                Some(Arc::new(w))
+            }
+            Err(e) => {
+                eprintln!(
+                    "failed to open subscriptions log {}: {e}",
+                    path.display()
+                );
+                std::process::exit(1);
+            }
+        },
+        None => None,
+    };
+
+    let proxy = match SolanaGrpcProxy::new(config.clone(), sub_writer) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("failed to init proxy: {e}");

@@ -44,3 +44,11 @@ tcp_keepalive_count = 3
 # PID file path when running with --daemon. Required for systemd Type=forking.
 # If unset, Pingora's default (/tmp/pingora.pid) is used.
 # pid_file = "/var/run/solana-grpc-proxy/pingora.pid"
+
+# Path to subscriptions audit log file (JSON Lines, append-only).
+# One record is written per successfully validated SubscribeRequest,
+# AFTER connection-limit / validation / churn checks pass — rejected
+# requests are NOT logged. I/O runs in a dedicated OS thread so it never
+# adds latency to the client hot path. Rotation is external (logrotate
+# with copytruncate recommended).
+# subscriptions_log = "/var/log/solana-grpc-proxy/subscriptions.jsonl"
