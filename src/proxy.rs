@@ -317,7 +317,7 @@ impl ProxyHttp for SolanaGrpcProxy {
                     session,
                     GRPC_STATUS_RESOURCE_EXHAUSTED,
                     &format!(
-                        "too many concurrent connections ({current} > {})",
+                        "too many simultaneous connections (limit: {})",
                         rules.max_connections
                     ),
                 )
