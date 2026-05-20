@@ -23,10 +23,17 @@ metrics_listen = "127.0.0.1:9090"
 upstream_idle_timeout = "30m"
 upstream_connection_timeout = "5s"
 
-# TCP keepalive (optional)
-# tcp_keepalive_idle = "30s"
-# tcp_keepalive_interval = "10s"
-# tcp_keepalive_count = 3
+# TCP keepalive on the downstream listener. Strongly recommended for
+# long-running server-streaming RPCs (Geyser Subscribe). Without these,
+# the OS default on Linux is ~2h to notice a dead peer, which leaves the
+# per-IP inflight slot held for hours after an abrupt client disconnect
+# (reboot, OOM, network blip) and surfaces as bogus ResourceExhausted.
+# With the values below the proxy detects a dead peer in ~90s
+# (idle + count * interval).
+# All three fields must be set together; partial config fails at startup.
+tcp_keepalive_idle = "60s"
+tcp_keepalive_interval = "10s"
+tcp_keepalive_count = 3
 
 # Optional TLS listener — serves HTTPS on a separate port.
 # Both HTTP (listen) and HTTPS (tls_listen) run simultaneously.

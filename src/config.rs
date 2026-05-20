@@ -1,5 +1,7 @@
 // Main proxy configuration loaded from TOML.
 
+use pingora::listeners::TcpSocketOptions;
+use pingora::protocols::TcpKeepalive;
 use serde::{Deserialize, Deserializer};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -108,5 +110,37 @@ impl Config {
         let content = std::fs::read_to_string(path)
             .map_err(|e| format!("failed to read config {path}: {e}"))?;
         toml::from_str(&content).map_err(|e| format!("failed to parse config: {e}"))
+    }
+
+    /// Build TcpSocketOptions from the `tcp_keepalive_*` fields.
+    ///
+    /// Returns `Ok(None)` if none of the three fields are set (no-op — OS default,
+    /// which on Linux is `tcp_keepalive_time=7200s`, ~2h to detect a dead peer).
+    /// Returns `Ok(Some(_))` only when ALL THREE are set together. Fails loud on
+    /// partial configuration to avoid silent half-config drift.
+    pub fn tcp_socket_options(&self) -> Result<Option<TcpSocketOptions>, String> {
+        match (
+            self.tcp_keepalive_idle,
+            self.tcp_keepalive_interval,
+            self.tcp_keepalive_count,
+        ) {
+            (None, None, None) => Ok(None),
+            (Some(idle), Some(interval), Some(count)) => {
+                let mut opts = TcpSocketOptions::default();
+                opts.tcp_keepalive = Some(TcpKeepalive {
+                    idle,
+                    interval,
+                    count,
+                    #[cfg(target_os = "linux")]
+                    user_timeout: idle.saturating_add(interval.saturating_mul(count as u32)),
+                });
+                Ok(Some(opts))
+            }
+            _ => Err(
+                "tcp_keepalive_* must be all set or all unset \
+                 (tcp_keepalive_idle, tcp_keepalive_interval, tcp_keepalive_count)"
+                    .into(),
+            ),
+        }
     }
 }

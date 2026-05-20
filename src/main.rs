@@ -146,7 +146,30 @@ fn main() {
         http_logic.server_options = Some(http_server_options);
     }
 
-    service.add_tcp(&listen_addr);
+    // Build downstream TCP socket options (currently only TCP keepalive).
+    // Without this the OS default (Linux: ~2h) leaves dead connections
+    // holding their per-IP inflight slot for hours after an abrupt client
+    // disconnect — manifested as bogus `ResourceExhausted` for the client.
+    let sock_opts = match config.tcp_socket_options() {
+        Ok(o) => o,
+        Err(e) => {
+            eprintln!("invalid TCP keepalive config: {e}");
+            std::process::exit(1);
+        }
+    };
+    if let Some(opts) = &sock_opts {
+        if let Some(ka) = &opts.tcp_keepalive {
+            tracing::info!(
+                idle = ?ka.idle,
+                interval = ?ka.interval,
+                count = ka.count,
+                "downstream TCP keepalive enabled"
+            );
+        }
+        service.add_tcp_with_settings(&listen_addr, opts.clone());
+    } else {
+        service.add_tcp(&listen_addr);
+    }
 
     // Optional TLS listener on a separate port
     if let (Some(tls_addr), Some(cert), Some(key)) =
@@ -155,7 +178,7 @@ fn main() {
         let mut tls_settings =
             TlsSettings::intermediate(cert, key).expect("failed to load TLS cert/key");
         tls_settings.enable_h2();
-        service.add_tls_with_settings(tls_addr, None, tls_settings);
+        service.add_tls_with_settings(tls_addr, sock_opts.clone(), tls_settings);
         tracing::info!(addr = %tls_addr, "TLS listener enabled");
     }
 
