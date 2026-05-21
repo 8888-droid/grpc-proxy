@@ -21,6 +21,7 @@ max_connections = 5
 # Accounts subscription filter
 # ---------------------------------------------------------------------------
 [accounts]
+max            = 10    # max named accounts filters in one SubscribeRequest (0 = unlimited)
 account_max    = 40    # max accounts in a single subscribe (default 100)
 owner_max      = 20    # max owner filters (default 20)
 data_slice_max = 2     # max data slices (default 2)
@@ -36,9 +37,16 @@ owner_reject = [
 ]
 
 # ---------------------------------------------------------------------------
+# Slots subscription filter
+# ---------------------------------------------------------------------------
+[slots]
+max = 5    # max named slots filters in one SubscribeRequest (0 = unlimited)
+
+# ---------------------------------------------------------------------------
 # Transactions subscription filter
 # ---------------------------------------------------------------------------
 [transactions]
+max                  = 10    # max named transactions filters in one SubscribeRequest (0 = unlimited)
 account_include_max  = 30    # max accounts in account_include (default 100)
 account_exclude_max  = 20    # max accounts in account_exclude (default 100)
 account_required_max = 40    # max accounts in account_required (default 100)
@@ -51,6 +59,7 @@ account_include_reject = [
 # Blocks subscription filter
 # ---------------------------------------------------------------------------
 [blocks]
+max                    = 5      # max named blocks filters in one SubscribeRequest (0 = unlimited)
 account_include_max    = 20     # max accounts filter in blocks (default 20)
 include_accounts       = false  # allow account data in blocks?
 include_entries        = false  # allow entry data in blocks?
@@ -81,6 +90,7 @@ max = 10   # max concurrent entry subscriptions (0 = unlimited)
 # Transactions status subscription filter
 # ---------------------------------------------------------------------------
 [transactions_status]
+max                  = 10    # max named transactions_status filters in one SubscribeRequest (0 = unlimited)
 account_include_max  = 20
 account_exclude_max  = 20
 account_required_max = 20

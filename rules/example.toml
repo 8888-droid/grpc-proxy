@@ -7,19 +7,25 @@
 max_connections = 5
 
 [accounts]
+max = 10                # max named accounts filters in one SubscribeRequest (0 = unlimited)
 account_max = 40
 owner_max = 20
 data_slice_max = 2
 account_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
 owner_reject = ["11111111111111111111111111111111"]
 
+[slots]
+max = 5                 # max named slots filters in one SubscribeRequest (0 = unlimited)
+
 [transactions]
+max = 10                # max named transactions filters in one SubscribeRequest (0 = unlimited)
 account_include_max = 30
 account_exclude_max = 20
 account_required_max = 40
 account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
 
 [blocks]
+max = 5                 # max named blocks filters in one SubscribeRequest (0 = unlimited)
 account_include_max = 20
 include_accounts = false
 include_entries = false
@@ -44,6 +50,7 @@ max_updates = 20       # max SubscribeRequest messages per window
 window_secs = 10       # fixed window length in seconds (counter resets when window expires)
 
 [transactions_status]
+max = 10                # max named transactions_status filters in one SubscribeRequest (0 = unlimited)
 account_include_max = 20
 account_exclude_max = 20
 account_required_max = 20

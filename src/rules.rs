@@ -9,6 +9,8 @@ type TomlTable = toml::map::Map<String, Value>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountsLimits {
+    /// Max number of named accounts filters in one SubscribeRequest. 0 = unlimited.
+    pub max: i64,
     pub account_max: i64,
     pub owner_max: i64,
     pub data_slice_max: i64,
@@ -18,6 +20,9 @@ pub struct AccountsLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionsLimits {
+    /// Max number of named transactions (or transactions_status) filters in one
+    /// SubscribeRequest. 0 = unlimited.
+    pub max: i64,
     pub account_include_max: i64,
     pub account_exclude_max: i64,
     pub account_required_max: i64,
@@ -26,6 +31,8 @@ pub struct TransactionsLimits {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlocksLimits {
+    /// Max number of named blocks filters in one SubscribeRequest. 0 = unlimited.
+    pub max: i64,
     pub account_include_max: i64,
     pub include_accounts: bool,
     pub include_entries: bool,
@@ -42,6 +49,8 @@ pub struct FilterRules {
     pub transactions: TransactionsLimits,
     pub blocks: BlocksLimits,
     pub transactions_status: TransactionsLimits,
+    /// Max number of named slots filters in one SubscribeRequest. 0 = unlimited.
+    pub slots_max: i64,
     pub blocks_meta_max: i64,
     pub entry_max: i64,
     /// Maximum number of SubscribeRequest updates per stream within
@@ -98,6 +107,7 @@ impl FilterRules {
         Self {
             max_connections: max_conn,
             accounts: AccountsLimits {
+                max: sub_int(acc, "max", 0),
                 account_max: sub_int(acc, "account_max", 100),
                 owner_max: sub_int(acc, "owner_max", 20),
                 data_slice_max: sub_int(acc, "data_slice_max", 2),
@@ -105,12 +115,14 @@ impl FilterRules {
                 owner_reject: sub_str_slice(acc, "owner_reject"),
             },
             transactions: TransactionsLimits {
+                max: sub_int(tx, "max", 0),
                 account_include_max: sub_int(tx, "account_include_max", 100),
                 account_exclude_max: sub_int(tx, "account_exclude_max", 100),
                 account_required_max: sub_int(tx, "account_required_max", 100),
                 account_include_reject: sub_str_slice(tx, "account_include_reject"),
             },
             blocks: BlocksLimits {
+                max: sub_int(blk, "max", 0),
                 account_include_max: sub_int(blk, "account_include_max", 20),
                 include_accounts: sub_bool(blk, "include_accounts", false),
                 include_entries: sub_bool(blk, "include_entries", false),
@@ -119,11 +131,15 @@ impl FilterRules {
                 account_include_any: sub_bool(blk, "account_include_any", true),
             },
             transactions_status: TransactionsLimits {
+                max: sub_int(tx_st, "max", 0),
                 account_include_max: sub_int(tx_st, "account_include_max", 20),
                 account_exclude_max: sub_int(tx_st, "account_exclude_max", 20),
                 account_required_max: sub_int(tx_st, "account_required_max", 20),
                 account_include_reject: sub_str_slice(tx_st, "account_include_reject"),
             },
+            slots_max: get_sub_table(conf, "slots")
+                .map(|t| sub_int(Some(t), "max", 0))
+                .unwrap_or(0),
             blocks_meta_max: get_sub_table(conf, "blocks_meta")
                 .map(|t| sub_int(Some(t), "max", 0))
                 .unwrap_or(0),

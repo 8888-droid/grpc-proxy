@@ -2,6 +2,7 @@
 //
 // SubscribeRequest protobuf field numbers (from Yellowstone geyser.proto):
 //   1  = accounts         (map<string, SubscribeRequestFilterAccounts>)
+//   2  = slots            (map<string, SubscribeRequestFilterSlots>)
 //   3  = transactions     (map<string, SubscribeRequestFilterTransactions>)
 //   4  = blocks           (map<string, SubscribeRequestFilterBlocks>)
 //   5  = blocks_meta      (map<string, SubscribeRequestFilterBlocksMeta>)
@@ -19,17 +20,30 @@ pub fn validate_subscribe_request(
     rules: &FilterRules,
     proto_buf: &[u8],
 ) -> Result<(), String> {
+    // Map-count checks first — cheaper than per-filter iteration and stop
+    // abuse via many named filters before we dive into each filter body.
+    validate_map_count(proto_buf, 1, rules.accounts.max, "accounts")?;
+    validate_map_count(proto_buf, 2, rules.slots_max, "slots")?;
+    validate_map_count(proto_buf, 3, rules.transactions.max, "transactions")?;
+    validate_map_count(proto_buf, 4, rules.blocks.max, "blocks")?;
+    validate_map_count(proto_buf, 5, rules.blocks_meta_max, "blocks_meta")?;
+    validate_map_count(proto_buf, 8, rules.entry_max, "entry")?;
+    validate_map_count(
+        proto_buf,
+        10,
+        rules.transactions_status.max,
+        "transactions_status",
+    )?;
+
     validate_accounts(rules, proto_buf)?;
     validate_tx_filters(proto_buf, 3, &rules.transactions, "transactions")?;
     validate_blocks(rules, proto_buf)?;
-    validate_map_count(proto_buf, 5, rules.blocks_meta_max, "blocks_meta")?;
     validate_tx_filters(
         proto_buf,
         10,
         &rules.transactions_status,
         "transactions_status",
     )?;
-    validate_map_count(proto_buf, 8, rules.entry_max, "entry")?;
     validate_data_slices(rules, proto_buf)?;
     Ok(())
 }
