@@ -10,6 +10,7 @@
 //! 5. Multiple rapid Subscribes on same stream
 //! 6. Unknown IP → must reject
 //! 7. Spoofed X-Forwarded-For must not authorize unknown peer
+//! 8. Strict reject-path smoke: rejected account + churn must return errors
 //!
 //! Usage:
 //!   cargo run -- --endpoint http://104.204.140.68:80 \
@@ -17,7 +18,7 @@
 //!                --allowed J6wg7WSJcvZeBpbwgXAkVyCQS2R2TxdEbcsNCzdqxzYJ \
 //!                --spoof-ip 203.0.113.10
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 use clap::Parser;
 use futures::StreamExt;
 use std::collections::HashMap;
@@ -376,6 +377,115 @@ async fn test_7_spoofed_xff_does_not_authorize(args: &Args) -> Result<()> {
     Ok(())
 }
 
+async fn expect_rejected_account(args: &Args) -> Result<()> {
+    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(make_request(vec![args.rejected.clone()])).await?;
+    drop(tx);
+    let req = tokio_stream::wrappers::ReceiverStream::new(rx);
+
+    match client.subscribe(req).await {
+        Err(status) if status.code() == Code::InvalidArgument => {
+            println!(
+                "  ✅ rejected account failed at subscribe(): code={:?} msg={}",
+                status.code(),
+                status.message()
+            );
+            Ok(())
+        }
+        Err(status) => bail!(
+            "rejected account returned unexpected subscribe() error: code={:?} msg={}",
+            status.code(),
+            status.message()
+        ),
+        Ok(mut resp) => {
+            let stream = resp.get_mut();
+            match tokio::time::timeout(Duration::from_secs(5), stream.next()).await {
+                Ok(Some(Err(status))) if status.code() == Code::InvalidArgument => {
+                    println!(
+                        "  ✅ rejected account failed on stream: code={:?} msg={}",
+                        status.code(),
+                        status.message()
+                    );
+                    Ok(())
+                }
+                Ok(Some(Err(status))) => bail!(
+                    "rejected account returned unexpected stream error: code={:?} msg={}",
+                    status.code(),
+                    status.message()
+                ),
+                Ok(Some(Ok(msg))) => bail!(
+                    "rejected account was accepted; received update={:?}",
+                    msg.update_oneof.is_some()
+                ),
+                Ok(None) => bail!("rejected account stream closed without gRPC error"),
+                Err(_) => bail!("timeout waiting for rejected account error"),
+            }
+        }
+    }
+}
+
+async fn expect_churn_reject(args: &Args) -> Result<()> {
+    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
+
+    tx.send(make_request(vec![args.allowed.clone()])).await?;
+
+    let req = tokio_stream::wrappers::ReceiverStream::new(rx);
+    let mut resp = client.subscribe(req).await?;
+    let stream = resp.get_mut();
+
+    let allowed = args.allowed.clone();
+    let sender = tokio::spawn(async move {
+        for _ in 0..30 {
+            if tx.send(make_request(vec![allowed.clone()])).await.is_err() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    });
+
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_secs(10) {
+        match tokio::time::timeout(Duration::from_millis(250), stream.next()).await {
+            Ok(Some(Err(status))) if status.code() == Code::ResourceExhausted => {
+                let _ = sender.await;
+                println!(
+                    "  ✅ churn rejected: code={:?} msg={}",
+                    status.code(),
+                    status.message()
+                );
+                return Ok(());
+            }
+            Ok(Some(Err(status))) => {
+                let _ = sender.await;
+                bail!(
+                    "churn returned unexpected stream error: code={:?} msg={}",
+                    status.code(),
+                    status.message()
+                );
+            }
+            Ok(Some(Ok(_))) => continue,
+            Ok(None) => {
+                let _ = sender.await;
+                bail!("churn stream closed without RESOURCE_EXHAUSTED");
+            }
+            Err(_) => continue,
+        }
+    }
+
+    let _ = sender.await;
+    bail!("timeout waiting for churn RESOURCE_EXHAUSTED; is [churn].max_updates below 30?");
+}
+
+async fn test_8_strict_reject_path(args: &Args) -> Result<()> {
+    println!("\n=== Test 8: Strict reject-path smoke ===");
+    expect_rejected_account(args).await?;
+    expect_churn_reject(args).await?;
+    println!("  ✅ PASS: reject path returned expected gRPC errors");
+    Ok(())
+}
+
 async fn test_5_valid_allowed(args: &Args) -> Result<()> {
     println!("\n=== Test 5: Valid subscription (should work) ===");
     let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
@@ -454,6 +564,9 @@ async fn main() -> Result<()> {
         if let Err(e) = test_7_spoofed_xff_does_not_authorize(&args).await {
             println!("  test 7 errored: {e:#}");
         }
+    }
+    if run_all || args.test == 8 {
+        test_8_strict_reject_path(&args).await?;
     }
 
     Ok(())
