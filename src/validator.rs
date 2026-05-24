@@ -11,8 +11,9 @@
 //   10 = transactions_status (map<string, SubscribeRequestFilterTransactions>)
 
 use crate::protobuf::{
-    count_repeated_strings, extract_len_fields, extract_map_values, has_rejected,
-    read_bool_field,
+    count_repeated_strings_strict, extract_len_fields_strict,
+    extract_map_values_strict, has_rejected, read_bool_field_strict,
+    validate_message_strict,
 };
 use crate::rules::{FilterRules, TransactionsLimits};
 
@@ -49,8 +50,8 @@ pub fn validate_subscribe_request(
 }
 
 fn validate_accounts(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String> {
-    for filter_buf in &extract_map_values(proto_buf, 1) {
-        let accounts = count_repeated_strings(filter_buf, 2);
+    for filter_buf in &extract_map_values_strict(proto_buf, 1)? {
+        let accounts = count_repeated_strings_strict(filter_buf, 2)?;
         if accounts.len() as i64 > rules.accounts.account_max {
             return Err(format!(
                 "accounts filter: too many accounts ({} > {})",
@@ -63,7 +64,7 @@ fn validate_accounts(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String
                 "accounts filter: account {rejected} is not allowed"
             ));
         }
-        let owners = count_repeated_strings(filter_buf, 3);
+        let owners = count_repeated_strings_strict(filter_buf, 3)?;
         if owners.len() as i64 > rules.accounts.owner_max {
             return Err(format!(
                 "accounts filter: too many owners ({} > {})",
@@ -86,8 +87,8 @@ fn validate_tx_filters(
     limits: &TransactionsLimits,
     label: &str,
 ) -> Result<(), String> {
-    for filter_buf in &extract_map_values(proto_buf, map_field) {
-        let includes = count_repeated_strings(filter_buf, 3);
+    for filter_buf in &extract_map_values_strict(proto_buf, map_field)? {
+        let includes = count_repeated_strings_strict(filter_buf, 3)?;
         if includes.len() as i64 > limits.account_include_max {
             return Err(format!(
                 "{label} filter: too many account_include ({} > {})",
@@ -100,7 +101,7 @@ fn validate_tx_filters(
                 "{label} filter: account {rejected} is not allowed in account_include"
             ));
         }
-        let excludes = count_repeated_strings(filter_buf, 4);
+        let excludes = count_repeated_strings_strict(filter_buf, 4)?;
         if excludes.len() as i64 > limits.account_exclude_max {
             return Err(format!(
                 "{label} filter: too many account_exclude ({} > {})",
@@ -108,7 +109,7 @@ fn validate_tx_filters(
                 limits.account_exclude_max
             ));
         }
-        let required = count_repeated_strings(filter_buf, 6);
+        let required = count_repeated_strings_strict(filter_buf, 6)?;
         if required.len() as i64 > limits.account_required_max {
             return Err(format!(
                 "{label} filter: too many account_required ({} > {})",
@@ -121,8 +122,8 @@ fn validate_tx_filters(
 }
 
 fn validate_blocks(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String> {
-    for filter_buf in &extract_map_values(proto_buf, 4) {
-        let includes = count_repeated_strings(filter_buf, 1);
+    for filter_buf in &extract_map_values_strict(proto_buf, 4)? {
+        let includes = count_repeated_strings_strict(filter_buf, 1)?;
         if includes.is_empty() && !rules.blocks.account_include_any {
             return Err(
                 "blocks filter: subscription with empty account_include is not allowed".to_string(),
@@ -140,17 +141,17 @@ fn validate_blocks(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String> 
                 "blocks filter: account {rejected} is not allowed in account_include"
             ));
         }
-        if let Some(true) = read_bool_field(filter_buf, 2) {
+        if let Some(true) = read_bool_field_strict(filter_buf, 2)? {
             if !rules.blocks.include_transactions {
                 return Err("blocks filter: include_transactions is not allowed".to_string());
             }
         }
-        if let Some(true) = read_bool_field(filter_buf, 3) {
+        if let Some(true) = read_bool_field_strict(filter_buf, 3)? {
             if !rules.blocks.include_accounts {
                 return Err("blocks filter: include_accounts is not allowed".to_string());
             }
         }
-        if let Some(true) = read_bool_field(filter_buf, 4) {
+        if let Some(true) = read_bool_field_strict(filter_buf, 4)? {
             if !rules.blocks.include_entries {
                 return Err("blocks filter: include_entries is not allowed".to_string());
             }
@@ -165,18 +166,15 @@ fn validate_map_count(
     max: i64,
     label: &str,
 ) -> Result<(), String> {
-    if max <= 0 {
-        return Ok(()); // 0 = unlimited
-    }
-    let count = extract_len_fields(proto_buf, map_field).len();
-    if count as i64 > max {
+    let count = extract_map_values_strict(proto_buf, map_field)?.len();
+    if max > 0 && count as i64 > max {
         return Err(format!("{label}: too many filters ({count} > {max})"));
     }
     Ok(())
 }
 
 fn validate_data_slices(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String> {
-    let slices = extract_len_fields(proto_buf, 7);
+    let slices = extract_len_fields_strict(proto_buf, 7)?;
     if slices.len() as i64 > rules.accounts.data_slice_max {
         return Err(format!(
             "accounts_data_slice: too many slices ({} > {})",
@@ -184,5 +182,117 @@ fn validate_data_slices(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), Str
             rules.accounts.data_slice_max
         ));
     }
+    for slice in slices {
+        validate_message_strict(slice)?;
+    }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rules::{
+        AccountsLimits, BlocksLimits, FilterRules, TransactionsLimits,
+    };
+    use std::collections::HashSet;
+
+    fn default_rules() -> FilterRules {
+        FilterRules {
+            max_connections: 0,
+            accounts: AccountsLimits {
+                max: 10,
+                account_max: 10,
+                owner_max: 10,
+                data_slice_max: 10,
+                account_reject: HashSet::new(),
+                owner_reject: HashSet::new(),
+            },
+            transactions: TransactionsLimits {
+                max: 10,
+                account_include_max: 10,
+                account_exclude_max: 10,
+                account_required_max: 10,
+                account_include_reject: HashSet::new(),
+            },
+            blocks: BlocksLimits {
+                max: 10,
+                account_include_max: 10,
+                include_accounts: false,
+                include_entries: false,
+                include_transactions: true,
+                account_include_reject: HashSet::new(),
+                account_include_any: true,
+            },
+            transactions_status: TransactionsLimits {
+                max: 10,
+                account_include_max: 10,
+                account_exclude_max: 10,
+                account_required_max: 10,
+                account_include_reject: HashSet::new(),
+            },
+            slots_max: 10,
+            blocks_meta_max: 10,
+            entry_max: 10,
+            max_updates_per_window: 0,
+            churn_window_secs: 10,
+        }
+    }
+
+    fn len_field(field: u8, value: &[u8]) -> Vec<u8> {
+        assert!(field < 16);
+        assert!(value.len() < 128);
+        let mut out = vec![(field << 3) | 2, value.len() as u8];
+        out.extend_from_slice(value);
+        out
+    }
+
+    fn varint_field(field: u8, value: u8) -> Vec<u8> {
+        assert!(field < 16);
+        assert!(value < 128);
+        vec![(field << 3), value]
+    }
+
+    fn map_entry(key: &str, values: &[Vec<u8>]) -> Vec<u8> {
+        let mut entry = len_field(1, key.as_bytes());
+        for value in values {
+            entry.extend_from_slice(&len_field(2, value));
+        }
+        entry
+    }
+
+    #[test]
+    fn rejects_duplicate_map_value_fields() {
+        let rules = default_rules();
+        let first_value = Vec::new();
+        let second_value = len_field(3, b"forbidden-account");
+        let entry = map_entry("tx", &[first_value, second_value]);
+        let request = len_field(3, &entry);
+
+        let err = validate_subscribe_request(&rules, &request).unwrap_err();
+
+        assert!(err.contains("duplicate values"), "{err}");
+    }
+
+    #[test]
+    fn rejects_duplicate_bool_fields() {
+        let rules = default_rules();
+        let mut block_filter = varint_field(3, 0);
+        block_filter.extend_from_slice(&varint_field(3, 1));
+        let entry = map_entry("block", &[block_filter]);
+        let request = len_field(4, &entry);
+
+        let err = validate_subscribe_request(&rules, &request).unwrap_err();
+
+        assert!(err.contains("duplicate bool field 3"), "{err}");
+    }
+
+    #[test]
+    fn rejects_malformed_varint() {
+        let rules = default_rules();
+        let request = vec![0x80];
+
+        let err = validate_subscribe_request(&rules, &request).unwrap_err();
+
+        assert!(err.contains("truncated varint"), "{err}");
+    }
 }
