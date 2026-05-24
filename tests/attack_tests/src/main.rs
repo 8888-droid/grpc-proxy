@@ -9,17 +9,21 @@
 //! 4. Empty initial frame then rejected (false first frame)
 //! 5. Multiple rapid Subscribes on same stream
 //! 6. Unknown IP → must reject
+//! 7. Spoofed X-Forwarded-For must not authorize unknown peer
 //!
 //! Usage:
 //!   cargo run -- --endpoint http://104.204.140.68:80 \
 //!                --rejected pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA \
-//!                --allowed J6wg7WSJcvZeBpbwgXAkVyCQS2R2TxdEbcsNCzdqxzYJ
+//!                --allowed J6wg7WSJcvZeBpbwgXAkVyCQS2R2TxdEbcsNCzdqxzYJ \
+//!                --spoof-ip 203.0.113.10
 
 use anyhow::Result;
 use clap::Parser;
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
+use tonic::metadata::MetadataValue;
+use tonic::transport::Endpoint;
 use tonic::Code;
 use yellowstone_grpc_proto::geyser::{
     geyser_client::GeyserClient, CommitmentLevel, SubscribeRequest,
@@ -43,6 +47,11 @@ struct Args {
     /// Number of the test to run; 0 = all
     #[arg(long, default_value_t = 0)]
     test: usize,
+
+    /// IP to spoof in X-Forwarded-For for test 7. This should be an IP that
+    /// has a rules file while the real test runner IP does not.
+    #[arg(long)]
+    spoof_ip: Option<String>,
 }
 
 fn make_request(account_include: Vec<String>) -> SubscribeRequest {
@@ -295,6 +304,78 @@ async fn test_6_churn_attack(args: &Args) -> Result<()> {
     Ok(())
 }
 
+async fn test_7_spoofed_xff_does_not_authorize(args: &Args) -> Result<()> {
+    println!("\n=== Test 7: Spoofed X-Forwarded-For must not authorize ===");
+    let Some(spoof_ip) = &args.spoof_ip else {
+        println!("  ⚠  SKIP: pass --spoof-ip <authorized-ip> to run this test");
+        return Ok(());
+    };
+
+    let spoof_value = MetadataValue::try_from(spoof_ip.as_str())?;
+    let channel = Endpoint::from_shared(args.endpoint.clone())?
+        .connect()
+        .await?;
+    let mut client = GeyserClient::with_interceptor(
+        channel,
+        move |mut req: tonic::Request<()>| {
+            req.metadata_mut()
+                .insert("x-forwarded-for", spoof_value.clone());
+            Ok(req)
+        },
+    );
+
+    let (tx, rx) = tokio::sync::mpsc::channel(8);
+    tx.send(make_request(vec![args.allowed.clone()])).await?;
+    let req = tokio_stream::wrappers::ReceiverStream::new(rx);
+
+    match client.subscribe(req).await {
+        Ok(mut resp) => {
+            let stream = resp.get_mut();
+            match tokio::time::timeout(Duration::from_secs(3), stream.next()).await {
+                Ok(Some(Err(status))) if status.code() == Code::PermissionDenied => {
+                    println!(
+                        "  ✅ PASS: spoofed XFF ignored — code={:?} msg={}",
+                        status.code(),
+                        status.message()
+                    );
+                }
+                Ok(Some(Err(status))) => {
+                    println!(
+                        "  ⚠  rejected with unexpected code {:?}: {}",
+                        status.code(),
+                        status.message()
+                    );
+                }
+                Ok(Some(Ok(_))) => {
+                    println!("  ❌ FAIL: spoofed XFF appears to have authorized the request");
+                }
+                Ok(None) => {
+                    println!("  ✅ PASS: stream closed without authorizing spoofed XFF");
+                }
+                Err(_) => {
+                    println!("  ⚠  timeout waiting for result; check server logs");
+                }
+            }
+        }
+        Err(status) if status.code() == Code::PermissionDenied => {
+            println!(
+                "  ✅ PASS: subscribe() rejected spoofed XFF — code={:?} msg={}",
+                status.code(),
+                status.message()
+            );
+        }
+        Err(status) => {
+            println!(
+                "  ⚠  subscribe() failed with unexpected code {:?}: {}",
+                status.code(),
+                status.message()
+            );
+        }
+    }
+
+    Ok(())
+}
+
 async fn test_5_valid_allowed(args: &Args) -> Result<()> {
     println!("\n=== Test 5: Valid subscription (should work) ===");
     let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
@@ -367,6 +448,11 @@ async fn main() -> Result<()> {
     if run_all || args.test == 6 {
         if let Err(e) = test_6_churn_attack(&args).await {
             println!("  test 6 errored: {e:#}");
+        }
+    }
+    if run_all || args.test == 7 {
+        if let Err(e) = test_7_spoofed_xff_does_not_authorize(&args).await {
+            println!("  test 7 errored: {e:#}");
         }
     }
 

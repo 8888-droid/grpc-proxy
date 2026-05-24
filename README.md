@@ -40,6 +40,14 @@ See `rules/example.toml` for a full example.
 - File name must match client IP exactly (e.g. `192.168.1.10.toml`)
 - No file = request rejected with `PERMISSION_DENIED`
 
+Client identity is taken only from the real downstream TCP peer address.
+`X-Forwarded-For` and `X-Real-IP` are intentionally ignored because per-IP
+rules are an authorization boundary and those headers are client-spoofable.
+
+If the proxy is deployed behind a reverse proxy or load balancer, make sure the
+application sees the real client source IP at L4. Otherwise rules will match the
+reverse proxy / load balancer address, not the original end user.
+
 ## gRPC error codes returned
 
 | Situation | Code | Meaning |
@@ -52,7 +60,7 @@ See `rules/example.toml` for a full example.
 ## How it works
 
 1. Client sends gRPC `/geyser.Geyser/Subscribe` request
-2. `request_filter` checks IP has a rules file, loads rules, enforces `max_connections`
+2. `request_filter` reads the real TCP peer IP, checks it has a rules file, and enforces `max_connections`
 3. `request_body_filter` parses the first SubscribeRequest protobuf frame and validates against per-IP rules
 4. On reject: sends a gRPC trailers-only error response, drops body, closes connection — no upstream connection is forwarded
 5. On pass: proxies bidirectional gRPC stream to Yellowstone upstream

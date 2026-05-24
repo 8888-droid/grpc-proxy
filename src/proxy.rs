@@ -247,24 +247,11 @@ async fn reject_body(
     ))
 }
 
-/// Extract client IP from X-Forwarded-For, X-Real-IP, or socket address.
+/// Extract client IP from the real downstream TCP peer address.
+///
+/// Do not trust X-Forwarded-For / X-Real-IP here: per-IP rules are the
+/// authorization boundary, and client-supplied headers are spoofable.
 fn get_client_ip(session: &Session) -> String {
-    let headers = &session.req_header().headers;
-    if let Some(xff) = headers.get("x-forwarded-for") {
-        if let Ok(s) = xff.to_str() {
-            if let Some(first) = s.split(',').next() {
-                let trimmed = first.trim();
-                if !trimmed.is_empty() {
-                    return trimmed.to_string();
-                }
-            }
-        }
-    }
-    if let Some(xri) = headers.get("x-real-ip") {
-        if let Ok(s) = xri.to_str() {
-            return s.to_string();
-        }
-    }
     if let Some(addr) = session.client_addr() {
         if let SocketAddr::Inet(a) = addr {
             return a.ip().to_string();

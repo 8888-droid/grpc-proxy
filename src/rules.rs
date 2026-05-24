@@ -1,7 +1,9 @@
 // Per-IP FilterRules loaded from TOML files in rules_dir.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::path::Path;
+use std::str::FromStr;
 use std::sync::Arc;
 use toml::Value;
 
@@ -179,14 +181,25 @@ pub fn load_rules_from_dir(
             continue;
         }
 
-        let stem = path
+        let raw_stem = path
             .file_stem()
             .and_then(|s| s.to_str())
-            .unwrap_or("")
-            .to_string();
-        if stem.is_empty() {
+            .unwrap_or("");
+        if raw_stem.is_empty() {
             continue;
         }
+        let stem = match IpAddr::from_str(raw_stem) {
+            Ok(ip) => ip.to_string(),
+            Err(e) => {
+                tracing::warn!(
+                    file = %path.display(),
+                    name = raw_stem,
+                    error = %e,
+                    "skipping rules file (filename is not a valid IP address)"
+                );
+                continue;
+            }
+        };
 
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
@@ -209,4 +222,55 @@ pub fn load_rules_from_dir(
     }
 
     Ok(ip_rules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_rules_dir(test_name: &str) -> std::path::PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time before unix epoch")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "solana-grpc-proxy-rules-{test_name}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).expect("create temp rules dir");
+        dir
+    }
+
+    #[test]
+    fn load_rules_uses_canonical_ip_filename_as_key() {
+        let dir = temp_rules_dir("canonical");
+        fs::write(dir.join("127.0.0.1.toml"), "max_connections = 2\n")
+            .expect("write rules file");
+
+        let rules = load_rules_from_dir(&dir).expect("load rules");
+
+        assert!(rules.contains_key("127.0.0.1"));
+        assert_eq!(rules["127.0.0.1"].max_connections, 2);
+
+        fs::remove_dir_all(dir).expect("remove temp rules dir");
+    }
+
+    #[test]
+    fn load_rules_skips_non_ip_filenames() {
+        let dir = temp_rules_dir("invalid-name");
+        fs::write(dir.join("not-an-ip.toml"), "max_connections = 2\n")
+            .expect("write invalid rules file");
+        fs::write(dir.join("127.0.0.1.toml"), "max_connections = 1\n")
+            .expect("write valid rules file");
+
+        let rules = load_rules_from_dir(&dir).expect("load rules");
+
+        assert!(!rules.contains_key("not-an-ip"));
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules["127.0.0.1"].max_connections, 1);
+
+        fs::remove_dir_all(dir).expect("remove temp rules dir");
+    }
 }
