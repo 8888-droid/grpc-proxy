@@ -2,8 +2,9 @@
 
 use crate::config::Config;
 use crate::grpc::{
-    build_grpc_error_header, send_grpc_error, GRPC_STATUS_INVALID_ARGUMENT,
-    GRPC_STATUS_PERMISSION_DENIED, GRPC_STATUS_RESOURCE_EXHAUSTED,
+    build_grpc_error_header, build_grpc_error_trailers, send_grpc_error,
+    GRPC_STATUS_INVALID_ARGUMENT, GRPC_STATUS_PERMISSION_DENIED,
+    GRPC_STATUS_RESOURCE_EXHAUSTED,
 };
 use crate::protobuf::MAX_BODY_SIZE;
 use crate::rules::{load_rules_from_dir, FilterRules};
@@ -235,8 +236,14 @@ async fn reject_body(
     grpc_status: u8,
     msg: &str,
 ) -> Result<()> {
-    let header = build_grpc_error_header(grpc_status, msg)?;
-    let _ = session.write_response_header(header, true).await;
+    let write_result = if session.response_written().is_some() {
+        let trailers = build_grpc_error_trailers(grpc_status, msg)?;
+        session.write_response_trailers(trailers).await
+    } else {
+        let header = build_grpc_error_header(grpc_status, msg)?;
+        session.write_response_header(header, true).await
+    };
+    let _ = write_result;
     ctx.response_sent = true;
     *body = None;
     session.set_keepalive(None);

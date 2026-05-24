@@ -8,7 +8,7 @@
 //
 // This is a "trailers-only" response (RFC: gRPC over HTTP2 spec).
 
-use http::header::HeaderValue;
+use http::{header::HeaderValue, HeaderMap};
 use pingora::http::ResponseHeader;
 use pingora::proxy::Session;
 use pingora::Result;
@@ -41,6 +41,29 @@ pub fn build_grpc_error_header(
             .unwrap_or_else(|_| HeaderValue::from_static("rejected")),
     )?;
     Ok(Box::new(header))
+}
+
+/// Build gRPC trailers for an error after response headers were already sent.
+pub fn build_grpc_error_trailers(
+    grpc_status: u8,
+    message: &str,
+) -> Result<HeaderMap> {
+    let mut trailers = HeaderMap::new();
+    trailers.insert(
+        "grpc-status",
+        HeaderValue::from_str(&grpc_status.to_string())
+            .unwrap_or_else(|_| HeaderValue::from_static("13")),
+    );
+    let sanitized: String = message
+        .chars()
+        .filter(|c| c.is_ascii() && !c.is_ascii_control())
+        .collect();
+    trailers.insert(
+        "grpc-message",
+        HeaderValue::from_str(&sanitized)
+            .unwrap_or_else(|_| HeaderValue::from_static("rejected")),
+    );
+    Ok(trailers)
 }
 
 /// Send a complete trailers-only gRPC error response to the downstream.
