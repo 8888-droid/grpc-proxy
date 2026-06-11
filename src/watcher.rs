@@ -1,4 +1,4 @@
-//! Hot-reload for per-IP rule TOML files.
+//! Hot-reload for per-token rule TOML files.
 //!
 //! Hybrid event-driven + polling watcher:
 //! - **Event-driven** via `notify` — sub-second reaction on local filesystems

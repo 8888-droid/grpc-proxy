@@ -1,9 +1,8 @@
-// Per-IP FilterRules loaded from TOML files in rules_dir.
+// Per-token FilterRules loaded from TOML files in rules_dir.
 
+use http::HeaderValue;
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::Arc;
 use toml::Value;
 
@@ -158,7 +157,38 @@ impl FilterRules {
     }
 }
 
-/// Load all <IP>.toml files from a directory into a HashMap<IP, Arc<FilterRules>>.
+fn get_rules_token(conf: &TomlTable, path: &Path) -> Option<String> {
+    let Some(raw_token) = conf.get("token").and_then(|v| v.as_str()) else {
+        tracing::warn!(
+            file = %path.display(),
+            "skipping rules file (missing top-level token)"
+        );
+        return None;
+    };
+
+    let token = raw_token.trim();
+    if token.is_empty() {
+        tracing::warn!(
+            file = %path.display(),
+            "skipping rules file (empty top-level token)"
+        );
+        return None;
+    }
+
+    if let Err(e) = HeaderValue::from_bytes(token.as_bytes()) {
+        tracing::warn!(
+            file = %path.display(),
+            error = %e,
+            "skipping rules file (token is not a valid HTTP header value)"
+        );
+        return None;
+    }
+
+    Some(token.to_string())
+}
+
+/// Load all token-bearing TOML files from a directory into
+/// HashMap<token, Arc<FilterRules>>.
 ///
 /// Per-file fail-soft: a broken TOML file is logged as WARN and skipped —
 /// it does NOT prevent the rest of the files from being loaded. This keeps
@@ -166,45 +196,32 @@ impl FilterRules {
 ///
 /// Only a hard error on `read_dir` itself (directory missing / unreadable)
 /// returns Err — in that case the caller keeps the old map.
-pub fn load_rules_from_dir(
-    dir: &Path,
-) -> Result<HashMap<String, Arc<FilterRules>>, String> {
-    let mut ip_rules = HashMap::new();
+pub fn load_rules_from_dir(dir: &Path) -> Result<HashMap<String, Arc<FilterRules>>, String> {
+    let mut token_rules = HashMap::new();
 
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("failed to read rules_dir {}: {e}", dir.display()))?;
 
+    let mut paths = Vec::new();
     for entry in entries {
         let Ok(entry) = entry else { continue };
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("toml") {
             continue;
         }
+        paths.push(path);
+    }
+    paths.sort();
 
-        let raw_stem = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        if raw_stem.is_empty() {
-            continue;
-        }
-        let stem = match IpAddr::from_str(raw_stem) {
-            Ok(ip) => ip.to_string(),
-            Err(e) => {
-                tracing::warn!(
-                    file = %path.display(),
-                    name = raw_stem,
-                    error = %e,
-                    "skipping rules file (filename is not a valid IP address)"
-                );
-                continue;
-            }
-        };
-
+    for path in paths {
         let content = match std::fs::read_to_string(&path) {
             Ok(c) => c,
             Err(e) => {
-                tracing::warn!(file = %path.display(), error = %e, "skipping rules file (read failed)");
+                tracing::warn!(
+                    file = %path.display(),
+                    error = %e,
+                    "skipping rules file (read failed)"
+                );
                 continue;
             }
         };
@@ -212,16 +229,32 @@ pub fn load_rules_from_dir(
         let table: TomlTable = match toml::from_str(&content) {
             Ok(t) => t,
             Err(e) => {
-                tracing::warn!(file = %path.display(), error = %e, "skipping rules file (parse failed)");
+                tracing::warn!(
+                    file = %path.display(),
+                    error = %e,
+                    "skipping rules file (parse failed)"
+                );
                 continue;
             }
         };
 
+        let Some(token) = get_rules_token(&table, &path) else {
+            continue;
+        };
+        if token_rules.contains_key(&token) {
+            tracing::warn!(
+                file = %path.display(),
+                token_len = token.len(),
+                "skipping rules file (duplicate token)"
+            );
+            continue;
+        }
+
         let rules = Arc::new(FilterRules::from_toml(&table));
-        ip_rules.insert(stem, rules);
+        token_rules.insert(token, rules);
     }
 
-    Ok(ip_rules)
+    Ok(token_rules)
 }
 
 #[cfg(test)]
@@ -244,32 +277,60 @@ mod tests {
     }
 
     #[test]
-    fn load_rules_uses_canonical_ip_filename_as_key() {
-        let dir = temp_rules_dir("canonical");
-        fs::write(dir.join("127.0.0.1.toml"), "max_connections = 2\n")
-            .expect("write rules file");
+    fn load_rules_uses_token_field_as_key() {
+        let dir = temp_rules_dir("token");
+        fs::write(
+            dir.join("client-a.toml"),
+            "token = \"client-a-token\"\nmax_connections = 2\n",
+        )
+        .expect("write rules file");
 
         let rules = load_rules_from_dir(&dir).expect("load rules");
 
-        assert!(rules.contains_key("127.0.0.1"));
-        assert_eq!(rules["127.0.0.1"].max_connections, 2);
+        assert!(rules.contains_key("client-a-token"));
+        assert_eq!(rules["client-a-token"].max_connections, 2);
 
         fs::remove_dir_all(dir).expect("remove temp rules dir");
     }
 
     #[test]
-    fn load_rules_skips_non_ip_filenames() {
-        let dir = temp_rules_dir("invalid-name");
-        fs::write(dir.join("not-an-ip.toml"), "max_connections = 2\n")
-            .expect("write invalid rules file");
-        fs::write(dir.join("127.0.0.1.toml"), "max_connections = 1\n")
-            .expect("write valid rules file");
+    fn load_rules_skips_files_without_token() {
+        let dir = temp_rules_dir("missing-token");
+        fs::write(dir.join("example.toml"), "max_connections = 2\n")
+            .expect("write rules file without token");
+        fs::write(
+            dir.join("client-a.toml"),
+            "token = \"client-a-token\"\nmax_connections = 1\n",
+        )
+        .expect("write valid rules file");
 
         let rules = load_rules_from_dir(&dir).expect("load rules");
 
-        assert!(!rules.contains_key("not-an-ip"));
+        assert!(!rules.contains_key("example"));
         assert_eq!(rules.len(), 1);
-        assert_eq!(rules["127.0.0.1"].max_connections, 1);
+        assert_eq!(rules["client-a-token"].max_connections, 1);
+
+        fs::remove_dir_all(dir).expect("remove temp rules dir");
+    }
+
+    #[test]
+    fn load_rules_skips_duplicate_tokens() {
+        let dir = temp_rules_dir("duplicate-token");
+        fs::write(
+            dir.join("client-a.toml"),
+            "token = \"shared-token\"\nmax_connections = 1\n",
+        )
+        .expect("write first rules file");
+        fs::write(
+            dir.join("client-b.toml"),
+            "token = \"shared-token\"\nmax_connections = 2\n",
+        )
+        .expect("write second rules file");
+
+        let rules = load_rules_from_dir(&dir).expect("load rules");
+
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules["shared-token"].max_connections, 1);
 
         fs::remove_dir_all(dir).expect("remove temp rules dir");
     }

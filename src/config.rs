@@ -20,7 +20,7 @@ pub struct Config {
     /// Upstream Yellowstone gRPC address (e.g. "127.0.0.1:11000")
     pub upstream: String,
 
-    /// Directory with per-IP rule files
+    /// Directory with per-token rule files
     pub rules_dir: PathBuf,
 
     /// How often to reload rules from disk

@@ -1,6 +1,6 @@
 //! Attack test suite for solana-grpc-proxy.
 //!
-//! Tests various ways a malicious client might try to bypass per-IP
+//! Tests various ways a malicious client might try to bypass per-token
 //! SubscribeRequest filtering:
 //!
 //! 1. Direct rejected account → must reject
@@ -8,23 +8,24 @@
 //! 3. Delayed subscribe (connect → wait 60s → send rejected)
 //! 4. Empty initial frame then rejected (false first frame)
 //! 5. Multiple rapid Subscribes on same stream
-//! 6. Unknown IP → must reject
-//! 7. Spoofed X-Forwarded-For must not authorize unknown peer
+//! 6. Churn limit must reject rapid updates
+//! 7. Missing x-token must not authorize
 //! 8. Strict reject-path smoke: rejected account + churn must return errors
 //!
 //! Usage:
 //!   cargo run -- --endpoint http://104.204.140.68:80 \
+//!                --token client-a-secret-token \
 //!                --rejected pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA \
-//!                --allowed J6wg7WSJcvZeBpbwgXAkVyCQS2R2TxdEbcsNCzdqxzYJ \
-//!                --spoof-ip 203.0.113.10
+//!                --allowed J6wg7WSJcvZeBpbwgXAkVyCQS2R2TxdEbcsNCzdqxzYJ
 
 use anyhow::{bail, Result};
 use clap::Parser;
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
-use tonic::metadata::MetadataValue;
-use tonic::transport::Endpoint;
+use tonic::metadata::{Ascii, MetadataValue};
+use tonic::service::{InterceptedService, Interceptor};
+use tonic::transport::{Channel, Endpoint};
 use tonic::Code;
 use yellowstone_grpc_proto::geyser::{
     geyser_client::GeyserClient, CommitmentLevel, SubscribeRequest,
@@ -45,14 +46,49 @@ struct Args {
     #[arg(long)]
     allowed: String,
 
+    /// x-token value authorized by proxy rules
+    #[arg(long)]
+    token: Option<String>,
+
     /// Number of the test to run; 0 = all
     #[arg(long, default_value_t = 0)]
     test: usize,
+}
 
-    /// IP to spoof in X-Forwarded-For for test 7. This should be an IP that
-    /// has a rules file while the real test runner IP does not.
-    #[arg(long)]
-    spoof_ip: Option<String>,
+#[derive(Clone)]
+struct TokenInterceptor {
+    token: Option<MetadataValue<Ascii>>,
+}
+
+impl Interceptor for TokenInterceptor {
+    fn call(
+        &mut self,
+        mut req: tonic::Request<()>,
+    ) -> std::result::Result<tonic::Request<()>, tonic::Status> {
+        if let Some(token) = &self.token {
+            req.metadata_mut().insert("x-token", token.clone());
+        }
+        Ok(req)
+    }
+}
+
+type TestClient = GeyserClient<InterceptedService<Channel, TokenInterceptor>>;
+
+async fn connect_client_with_token(args: &Args, token: Option<&str>) -> Result<TestClient> {
+    let token = token
+        .map(MetadataValue::try_from)
+        .transpose()?;
+    let channel = Endpoint::from_shared(args.endpoint.clone())?
+        .connect()
+        .await?;
+    Ok(GeyserClient::with_interceptor(
+        channel,
+        TokenInterceptor { token },
+    ))
+}
+
+async fn connect_client(args: &Args) -> Result<TestClient> {
+    connect_client_with_token(args, args.token.as_deref()).await
 }
 
 fn make_request(account_include: Vec<String>) -> SubscribeRequest {
@@ -75,7 +111,7 @@ fn make_request(account_include: Vec<String>) -> SubscribeRequest {
 
 async fn test_1_direct_rejected(args: &Args) -> Result<()> {
     println!("\n=== Test 1: Direct rejected account ===");
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     tx.send(make_request(vec![args.rejected.clone()])).await?;
     let req = tokio_stream::wrappers::ReceiverStream::new(rx);
@@ -107,7 +143,7 @@ async fn test_1_direct_rejected(args: &Args) -> Result<()> {
 
 async fn test_2_update_to_rejected(args: &Args) -> Result<()> {
     println!("\n=== Test 2: Valid first, then update to rejected ===");
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
 
     // First: valid request
@@ -150,7 +186,7 @@ async fn test_2_update_to_rejected(args: &Args) -> Result<()> {
 
 async fn test_3_delayed_subscribe(args: &Args) -> Result<()> {
     println!("\n=== Test 3: Connect, wait 30s, then send rejected ===");
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     let req = tokio_stream::wrappers::ReceiverStream::new(rx);
 
@@ -204,7 +240,7 @@ async fn test_3_delayed_subscribe(args: &Args) -> Result<()> {
 
 async fn test_4_empty_then_rejected(args: &Args) -> Result<()> {
     println!("\n=== Test 4: Empty first request, then rejected ===");
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
 
     // Send empty SubscribeRequest (no filters)
@@ -251,7 +287,7 @@ async fn test_4_empty_then_rejected(args: &Args) -> Result<()> {
 
 async fn test_6_churn_attack(args: &Args) -> Result<()> {
     println!("\n=== Test 6: Rapid subscription updates (churn attack) ===");
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(64);
 
     // Send first valid request
@@ -305,25 +341,9 @@ async fn test_6_churn_attack(args: &Args) -> Result<()> {
     Ok(())
 }
 
-async fn test_7_spoofed_xff_does_not_authorize(args: &Args) -> Result<()> {
-    println!("\n=== Test 7: Spoofed X-Forwarded-For must not authorize ===");
-    let Some(spoof_ip) = &args.spoof_ip else {
-        println!("  ⚠  SKIP: pass --spoof-ip <authorized-ip> to run this test");
-        return Ok(());
-    };
-
-    let spoof_value = MetadataValue::try_from(spoof_ip.as_str())?;
-    let channel = Endpoint::from_shared(args.endpoint.clone())?
-        .connect()
-        .await?;
-    let mut client = GeyserClient::with_interceptor(
-        channel,
-        move |mut req: tonic::Request<()>| {
-            req.metadata_mut()
-                .insert("x-forwarded-for", spoof_value.clone());
-            Ok(req)
-        },
-    );
+async fn test_7_missing_token_does_not_authorize(args: &Args) -> Result<()> {
+    println!("\n=== Test 7: Missing x-token must not authorize ===");
+    let mut client = connect_client_with_token(args, None).await?;
 
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     tx.send(make_request(vec![args.allowed.clone()])).await?;
@@ -335,7 +355,7 @@ async fn test_7_spoofed_xff_does_not_authorize(args: &Args) -> Result<()> {
             match tokio::time::timeout(Duration::from_secs(3), stream.next()).await {
                 Ok(Some(Err(status))) if status.code() == Code::PermissionDenied => {
                     println!(
-                        "  ✅ PASS: spoofed XFF ignored — code={:?} msg={}",
+                        "  ✅ PASS: missing x-token rejected — code={:?} msg={}",
                         status.code(),
                         status.message()
                     );
@@ -348,10 +368,10 @@ async fn test_7_spoofed_xff_does_not_authorize(args: &Args) -> Result<()> {
                     );
                 }
                 Ok(Some(Ok(_))) => {
-                    println!("  ❌ FAIL: spoofed XFF appears to have authorized the request");
+                    println!("  ❌ FAIL: missing x-token appears to have authorized the request");
                 }
                 Ok(None) => {
-                    println!("  ✅ PASS: stream closed without authorizing spoofed XFF");
+                    println!("  ✅ PASS: stream closed without authorizing missing x-token");
                 }
                 Err(_) => {
                     println!("  ⚠  timeout waiting for result; check server logs");
@@ -360,7 +380,7 @@ async fn test_7_spoofed_xff_does_not_authorize(args: &Args) -> Result<()> {
         }
         Err(status) if status.code() == Code::PermissionDenied => {
             println!(
-                "  ✅ PASS: subscribe() rejected spoofed XFF — code={:?} msg={}",
+                "  ✅ PASS: subscribe() rejected missing x-token — code={:?} msg={}",
                 status.code(),
                 status.message()
             );
@@ -378,7 +398,7 @@ async fn test_7_spoofed_xff_does_not_authorize(args: &Args) -> Result<()> {
 }
 
 async fn expect_rejected_account(args: &Args) -> Result<()> {
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     tx.send(make_request(vec![args.rejected.clone()])).await?;
     drop(tx);
@@ -426,7 +446,7 @@ async fn expect_rejected_account(args: &Args) -> Result<()> {
 }
 
 async fn expect_churn_reject(args: &Args) -> Result<()> {
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(64);
 
     tx.send(make_request(vec![args.allowed.clone()])).await?;
@@ -488,7 +508,7 @@ async fn test_8_strict_reject_path(args: &Args) -> Result<()> {
 
 async fn test_5_valid_allowed(args: &Args) -> Result<()> {
     println!("\n=== Test 5: Valid subscription (should work) ===");
-    let mut client = GeyserClient::connect(args.endpoint.clone()).await?;
+    let mut client = connect_client(args).await?;
     let (tx, rx) = tokio::sync::mpsc::channel(8);
     tx.send(make_request(vec![args.allowed.clone()])).await?;
 
@@ -525,10 +545,21 @@ async fn test_5_valid_allowed(args: &Args) -> Result<()> {
 async fn main() -> Result<()> {
     let args = Args::parse();
     println!("Target: {}", args.endpoint);
+    println!(
+        "Token: {}",
+        if args.token.is_some() {
+            "configured"
+        } else {
+            "missing"
+        }
+    );
     println!("Rejected account: {}", args.rejected);
     println!("Allowed account: {}", args.allowed);
 
     let run_all = args.test == 0;
+    if args.token.is_none() && (run_all || args.test != 7) {
+        println!("  ⚠  --token is required for tests that should reach rule validation");
+    }
 
     if run_all || args.test == 1 {
         if let Err(e) = test_1_direct_rejected(&args).await {
@@ -561,7 +592,7 @@ async fn main() -> Result<()> {
         }
     }
     if run_all || args.test == 7 {
-        if let Err(e) = test_7_spoofed_xff_does_not_authorize(&args).await {
+        if let Err(e) = test_7_missing_token_does_not_authorize(&args).await {
             println!("  test 7 errored: {e:#}");
         }
     }

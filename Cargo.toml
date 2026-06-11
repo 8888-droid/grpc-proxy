@@ -2,7 +2,7 @@
 name = "solana-grpc-proxy"
 version = "0.1.0"
 edition = "2021"
-description = "Minimal Pingora-based gRPC proxy for Solana Yellowstone/Geyser with per-IP SubscribeRequest filtering"
+description = "Minimal Pingora-based gRPC proxy for Solana Yellowstone/Geyser with per-token SubscribeRequest filtering"
 license = "Apache-2.0"
 
 # Standalone package; pingora is a git submodule patched via patches/apply.sh
@@ -58,4 +58,3 @@ strip = true
 inherits = "release"
 debug = 1
 strip = "none"
-

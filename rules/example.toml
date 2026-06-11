@@ -1,9 +1,14 @@
-# Example per-IP rules file.
-# Rename to <IP>.toml (e.g. 192.168.1.10.toml) and place in rules_dir.
-# Any client IP without a matching file will be rejected with
+# Example per-token rules file.
+# Copy this file to a client-specific name (e.g. client-a.toml), uncomment
+# token below, and place it in rules_dir. The token value must match the
+# client's HTTP/gRPC metadata header: x-token.
+#
+# Any Subscribe request without a matching token will be rejected with
 # gRPC PERMISSION_DENIED.
 
-# Max concurrent Subscribe streams from this IP (0 = unlimited)
+# token = "replace-with-client-secret-token"
+
+# Max concurrent Subscribe streams for this token (0 = unlimited)
 max_connections = 5
 
 [accounts]

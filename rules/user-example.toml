@@ -1,19 +1,24 @@
-# Per-IP rules for solana-grpc-proxy.
+# Per-token rules for solana-grpc-proxy.
 #
-# Filename = client IP address (without port).
-# Example: if the client connects from 203.0.113.42,
-#          rename this file to  203.0.113.42.toml
+# Filename = local client label only.
+# Example: rules/client-a.toml
 #
 # Place the file in the directory specified by `rules_dir` in config.toml.
 # Rules are hot-reloaded every `reload_interval` (default 30s) — no restart needed.
 #
-# Any IP without a matching .toml file is rejected with gRPC PERMISSION_DENIED.
+# Uncomment token below and set it to the exact value expected in the client's
+# HTTP/gRPC metadata header: x-token.
+#
+# Any Subscribe request without a matching token is rejected with gRPC
+# PERMISSION_DENIED.
+
+# token = "replace-with-client-secret-token"
 
 # ---------------------------------------------------------------------------
 # Connection limit
 # ---------------------------------------------------------------------------
-# Max concurrent Subscribe streams from this IP.
-# Shared across HTTP and HTTPS listeners (counted by IP, not by port).
+# Max concurrent Subscribe streams for this token.
+# Shared across HTTP and HTTPS listeners (counted by token, not by port).
 # 0 = unlimited.
 max_connections = 5
 

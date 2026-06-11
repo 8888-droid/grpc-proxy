@@ -15,7 +15,6 @@ use arc_swap::ArcSwap;
 use async_trait::async_trait;
 use bytes::Bytes;
 use pingora::prelude::*;
-use pingora::protocols::l4::socket::SocketAddr;
 use pingora::proxy::FailToProxy;
 use pingora::upstreams::peer::ALPN;
 use pingora_limits::inflight::{Guard, Inflight};
@@ -25,9 +24,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 const SUBSCRIBE_PATH: &str = "/geyser.Geyser/Subscribe";
+const CLIENT_TOKEN_HEADER: &str = "x-token";
 
 pub struct RequestCtx {
-    pub client_ip: String,
+    pub client_token: String,
     #[allow(dead_code)]
     pub guard: Option<Guard>,
     /// True if we already wrote a response and the request should terminate
@@ -42,20 +42,20 @@ pub struct RequestCtx {
     pub churn_count: u32,
     /// When the current churn window started (None = no updates yet).
     pub churn_window_start: Option<std::time::Instant>,
-    /// Set to true by reload_rules() when this stream's IP rules file was
+    /// Set to true by reload_rules() when this stream's token rules file was
     /// deleted. Checked on every body frame (request and response) — if
     /// set, the stream is torn down with PERMISSION_DENIED.
     pub evict_flag: Arc<AtomicBool>,
     /// True only for `/geyser.Geyser/Subscribe`. Body hooks short-circuit
     /// on `false` so non-Subscribe unary RPCs (e.g. `GetVersion`) aren't
-    /// tripped by the rules-lookup logic that expects `client_ip` to be set.
+    /// tripped by the rules-lookup logic that expects `client_token` to be set.
     pub is_subscribe: bool,
 }
 
 impl Default for RequestCtx {
     fn default() -> Self {
         Self {
-            client_ip: String::new(),
+            client_token: String::new(),
             guard: None,
             response_sent: false,
             pending_frame: bytes::BytesMut::new(),
@@ -69,8 +69,8 @@ impl Default for RequestCtx {
 
 pub type RulesMap = HashMap<String, Arc<FilterRules>>;
 pub type SharedRules = Arc<ArcSwap<RulesMap>>;
-/// IP → list of weak refs to evict-flags of currently active sessions from
-/// that IP. When `<IP>.toml` is deleted, `reload_rules` sets each flag to
+/// token → list of weak refs to evict-flags of currently active sessions for
+/// that token. When token rules are deleted, `reload_rules` sets each flag to
 /// true; sessions see it on their next body frame and tear themselves down.
 pub type EvictRegistry = Arc<Mutex<HashMap<String, Vec<Weak<AtomicBool>>>>>;
 
@@ -93,7 +93,7 @@ impl SolanaGrpcProxy {
         tracing::info!(
             dir = ?rules_dir,
             count = rules.len(),
-            "loaded per-IP grpc filter rules"
+            "loaded per-token grpc filter rules"
         );
         Ok(Self {
             config,
@@ -122,15 +122,15 @@ impl SolanaGrpcProxy {
         self.evict_registry.clone()
     }
 
-    fn get_rules_for_ip(&self, ip: &str) -> Option<Arc<FilterRules>> {
-        self.rules.load().get(ip).cloned()
+    fn get_rules_for_token(&self, token: &str) -> Option<Arc<FilterRules>> {
+        self.rules.load().get(token).cloned()
     }
 
-    /// Register a new session's evict-flag under its client IP so
+    /// Register a new session's evict-flag under its client token so
     /// reload_rules can signal teardown on file removal.
-    fn register_evict_flag(&self, ip: &str, flag: &Arc<AtomicBool>) {
+    fn register_evict_flag(&self, token: &str, flag: &Arc<AtomicBool>) {
         if let Ok(mut reg) = self.evict_registry.lock() {
-            reg.entry(ip.to_string())
+            reg.entry(token.to_string())
                 .or_default()
                 .push(Arc::downgrade(flag));
         }
@@ -146,7 +146,7 @@ impl SolanaGrpcProxy {
 ///   keep the current map.
 /// - Individual broken TOML files are skipped with WARN inside
 ///   `load_rules_from_dir` (per-file fail-soft) and don't affect the rest.
-/// - For any IP present in the old map but missing from the new one, every
+/// - For any token present in the old map but missing from the new one, every
 ///   active session's evict-flag is set so the next body frame tears it
 ///   down with PERMISSION_DENIED.
 ///
@@ -164,8 +164,8 @@ pub fn reload_rules(
             let new_len = new_map.len();
             let unchanged = **current == new_map;
 
-            // Compute IPs present before but not now (only if something changed).
-            let removed_ips: Vec<String> = if unchanged {
+            // Compute tokens present before but not now (only if something changed).
+            let removed_tokens: Vec<String> = if unchanged {
                 Vec::new()
             } else {
                 let new_keys: HashSet<&String> = new_map.keys().collect();
@@ -190,11 +190,11 @@ pub fn reload_rules(
                 "hot-reload: rules updated (source={source}, count={new_len}, was={current_len})"
             );
 
-            // Evict active sessions for removed IPs.
-            if !removed_ips.is_empty() {
+            // Evict active sessions for removed tokens.
+            if !removed_tokens.is_empty() {
                 if let Ok(mut reg) = evict_registry.lock() {
-                    for ip in &removed_ips {
-                        if let Some(flags) = reg.remove(ip) {
+                    for token in &removed_tokens {
+                        if let Some(flags) = reg.remove(token) {
                             let mut evicted = 0usize;
                             for weak in flags {
                                 if let Some(flag) = weak.upgrade() {
@@ -204,12 +204,12 @@ pub fn reload_rules(
                             }
                             if evicted > 0 {
                                 tracing::info!(
-                                    "evicted {evicted} active stream(s) for removed IP {ip}"
+                                    "evicted {evicted} active stream(s) for removed token"
                                 );
                             }
                         }
                     }
-                    // Opportunistic cleanup of dangling Weaks from other IPs
+                    // Opportunistic cleanup of dangling Weaks from other tokens
                     // whose sessions have already dropped.
                     reg.retain(|_, flags| {
                         flags.retain(|w| w.strong_count() > 0);
@@ -254,17 +254,30 @@ async fn reject_body(
     ))
 }
 
-/// Extract client IP from the real downstream TCP peer address.
-///
-/// Do not trust X-Forwarded-For / X-Real-IP here: per-IP rules are the
-/// authorization boundary, and client-supplied headers are spoofable.
-fn get_client_ip(session: &Session) -> String {
-    if let Some(addr) = session.client_addr() {
-        if let SocketAddr::Inet(a) = addr {
-            return a.ip().to_string();
-        }
+/// Extract client token from the downstream request headers.
+fn get_client_token(session: &Session) -> std::result::Result<String, &'static str> {
+    let mut values = session
+        .req_header()
+        .headers
+        .get_all(CLIENT_TOKEN_HEADER)
+        .iter();
+
+    let Some(value) = values.next() else {
+        return Err("missing x-token header");
+    };
+    if values.next().is_some() {
+        return Err("multiple x-token headers");
     }
-    String::new()
+
+    let token = value
+        .to_str()
+        .map_err(|_| "x-token header must be valid ASCII")?
+        .trim();
+    if token.is_empty() {
+        return Err("empty x-token header");
+    }
+
+    Ok(token.to_string())
 }
 
 #[async_trait]
@@ -287,16 +300,24 @@ impl ProxyHttp for SolanaGrpcProxy {
         }
         ctx.is_subscribe = true;
 
-        let ip = get_client_ip(session);
-        ctx.client_ip = ip.clone();
+        let token = match get_client_token(session) {
+            Ok(token) => token,
+            Err(msg) => {
+                tracing::warn!(reason = msg, "missing or invalid client token, rejecting");
+                send_grpc_error(session, GRPC_STATUS_PERMISSION_DENIED, msg).await?;
+                ctx.response_sent = true;
+                return Ok(true);
+            }
+        };
+        ctx.client_token = token.clone();
 
-        // Check if IP has rules configured
-        let Some(rules) = self.get_rules_for_ip(&ip) else {
-            tracing::warn!(client_ip = %ip, "no rules configured, rejecting");
+        // Check if token has rules configured
+        let Some(rules) = self.get_rules_for_token(&token) else {
+            tracing::warn!("no rules configured for client token, rejecting");
             send_grpc_error(
                 session,
                 GRPC_STATUS_PERMISSION_DENIED,
-                &format!("no subscription rules configured for {ip}"),
+                "no subscription rules configured for this token",
             )
             .await?;
             ctx.response_sent = true;
@@ -305,13 +326,12 @@ impl ProxyHttp for SolanaGrpcProxy {
 
         // Check inflight connection limit
         if rules.max_connections > 0 {
-            let (guard, current) = self.inflight.incr(&ip, 1);
+            let (guard, current) = self.inflight.incr(&token, 1);
             if current as i64 > rules.max_connections {
                 tracing::warn!(
-                    client_ip = %ip,
                     current,
                     max = rules.max_connections,
-                    "too many concurrent connections"
+                    "too many concurrent connections for client token"
                 );
                 send_grpc_error(
                     session,
@@ -329,10 +349,13 @@ impl ProxyHttp for SolanaGrpcProxy {
         }
 
         // Register this session's evict-flag so reload_rules() can signal
-        // teardown if the IP's rules file is deleted. The flag's Arc lives
+        // teardown if the token's rules are deleted. The flag's Arc lives
         // in ctx; registry stores only a Weak, so drop(ctx) at stream end
         // cleans up automatically.
-        self.register_evict_flag(&ip, &ctx.evict_flag);
+        self.register_evict_flag(&token, &ctx.evict_flag);
+
+        // The token is a proxy credential, not upstream application data.
+        session.req_header_mut().remove_header(CLIENT_TOKEN_HEADER);
 
         Ok(false)
     }
@@ -371,7 +394,7 @@ impl ProxyHttp for SolanaGrpcProxy {
         Self::CTX: Send + Sync,
     {
         // Body hook fires for every request, but our rules/evict logic only
-        // makes sense for Subscribe streams — `client_ip` isn't set and no
+        // makes sense for Subscribe streams — `client_token` isn't set and no
         // evict-flag is registered for non-Subscribe RPCs, so the lookup
         // below would wrongly reject them.
         if !ctx.is_subscribe {
@@ -380,10 +403,10 @@ impl ProxyHttp for SolanaGrpcProxy {
 
         // Fast-path eviction check: if reload_rules() flipped our flag,
         // tear down the stream with PERMISSION_DENIED — the admin deleted
-        // our IP's rules file while we were streaming.
+        // our token's rules while we were streaming.
         if ctx.evict_flag.load(Ordering::Acquire) {
             tracing::warn!(
-                client_ip = %ctx.client_ip,
+                client_token_set = !ctx.client_token.is_empty(),
                 "rules revoked — terminating stream (request body)"
             );
             return reject_body(
@@ -391,17 +414,17 @@ impl ProxyHttp for SolanaGrpcProxy {
                 ctx,
                 body,
                 GRPC_STATUS_PERMISSION_DENIED,
-                "rules for this IP have been revoked",
+                "rules for this token have been revoked",
             )
             .await;
         }
 
-        // Re-resolve rules on every body chunk. If the IP is no longer in
+        // Re-resolve rules on every body chunk. If the token is no longer in
         // the map (e.g. file removed but watcher didn't flip evict_flag yet
         // because of a race), treat it same as evict: tear down.
-        let Some(rules) = self.get_rules_for_ip(&ctx.client_ip) else {
+        let Some(rules) = self.get_rules_for_token(&ctx.client_token) else {
             tracing::warn!(
-                client_ip = %ctx.client_ip,
+                client_token_set = !ctx.client_token.is_empty(),
                 "rules gone mid-stream — terminating"
             );
             return reject_body(
@@ -409,7 +432,7 @@ impl ProxyHttp for SolanaGrpcProxy {
                 ctx,
                 body,
                 GRPC_STATUS_PERMISSION_DENIED,
-                "rules for this IP have been revoked",
+                "rules for this token have been revoked",
             )
             .await;
         };
@@ -429,7 +452,7 @@ impl ProxyHttp for SolanaGrpcProxy {
         // Enforce a hard upper bound on buffered data to prevent memory abuse.
         if ctx.pending_frame.len() > MAX_BODY_SIZE * 4 {
             tracing::warn!(
-                client_ip = %ctx.client_ip,
+                client_token_set = !ctx.client_token.is_empty(),
                 size = ctx.pending_frame.len(),
                 "pending frame buffer exceeded limit"
             );
@@ -486,7 +509,7 @@ impl ProxyHttp for SolanaGrpcProxy {
             }
 
             tracing::debug!(
-                client_ip = %ctx.client_ip,
+                client_token_set = !ctx.client_token.is_empty(),
                 frame_len = len,
                 end_of_stream,
                 churn_max = rules.max_updates_per_window,
@@ -496,7 +519,7 @@ impl ProxyHttp for SolanaGrpcProxy {
 
             if let Err(msg) = validate_subscribe_request(&rules, &proto_buf) {
                 tracing::warn!(
-                    client_ip = %ctx.client_ip,
+                    client_token_set = !ctx.client_token.is_empty(),
                     error = %msg,
                     "grpc subscribe filter rejected"
                 );
@@ -530,7 +553,7 @@ impl ProxyHttp for SolanaGrpcProxy {
                         ctx.churn_count += 1;
                         if ctx.churn_count as i64 > rules.max_updates_per_window {
                             tracing::warn!(
-                                client_ip = %ctx.client_ip,
+                                client_token_set = !ctx.client_token.is_empty(),
                                 count = ctx.churn_count,
                                 max = rules.max_updates_per_window,
                                 window_secs = rules.churn_window_secs,
@@ -557,7 +580,7 @@ impl ProxyHttp for SolanaGrpcProxy {
             // runs in the sub-log-writer OS thread. On backpressure the record
             // is dropped with a tracing::warn!, never blocks the client.
             if let Some(writer) = &self.sub_writer {
-                writer.log(&ctx.client_ip, &proto_buf);
+                writer.log(&ctx.client_token, &proto_buf);
             }
 
             // Consume the validated frame from the buffer
@@ -572,7 +595,7 @@ impl ProxyHttp for SolanaGrpcProxy {
     /// detect rule revocations. Upstream streaming frames come through here
     /// thousands of times per second for Yellowstone, so we check the
     /// eviction flag on every one and tear the stream down within ~1ms of
-    /// the rules file being deleted.
+    /// the token rules being deleted.
     fn response_body_filter(
         &self,
         session: &mut Session,
@@ -588,7 +611,7 @@ impl ProxyHttp for SolanaGrpcProxy {
         }
         if ctx.evict_flag.load(Ordering::Acquire) {
             tracing::warn!(
-                client_ip = %ctx.client_ip,
+                client_token_set = !ctx.client_token.is_empty(),
                 "rules revoked — terminating stream (response body)"
             );
             // Drop the upstream body, stop keepalive, return error so

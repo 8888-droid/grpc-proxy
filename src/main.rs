@@ -22,7 +22,7 @@ use sub_log::SubscriptionWriter;
 
 #[derive(Parser, Debug)]
 #[command(name = "solana-grpc-proxy")]
-#[command(about = "Pingora-based gRPC proxy for Yellowstone/Solana with per-IP filters")]
+#[command(about = "Pingora-based gRPC proxy for Yellowstone/Solana with per-token filters")]
 struct Args {
     /// Path to config.toml
     #[arg(short, long, default_value = "config.toml")]
@@ -114,7 +114,7 @@ fn main() {
     // Spawn the filesystem watcher (notify + polling fallback + debounce).
     // Reacts to rules_dir changes in <300ms on local FS; polls every
     // `reload_interval` as a fallback for network mounts. Also evicts
-    // active streams whose IP rules file was removed.
+    // active streams whose token rules file was removed.
     watcher::spawn(
         proxy.rules_dir_handle(),
         proxy.rules_handle(),
@@ -170,7 +170,7 @@ fn main() {
 
     // Build downstream TCP socket options (currently only TCP keepalive).
     // Without this the OS default (Linux: ~2h) leaves dead connections
-    // holding their per-IP inflight slot for hours after an abrupt client
+    // holding their per-token inflight slot for hours after an abrupt client
     // disconnect — manifested as bogus `ResourceExhausted` for the client.
     let sock_opts = match config.tcp_socket_options() {
         Ok(o) => o,
