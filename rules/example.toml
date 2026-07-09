@@ -30,6 +30,9 @@ max = 10                # max named transactions filters in one SubscribeRequest
 account_include_max = 30
 account_exclude_max = 20
 account_required_max = 40
+# Allow full-stream (firehose) subscribe. Empty = no vote/failed and empty
+# account_include/exclude/required. false = client must narrow the subscription.
+any = true
 account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
 
 [blocks]
@@ -62,4 +65,5 @@ max = 10                # max named transactions_status filters in one Subscribe
 account_include_max = 20
 account_exclude_max = 20
 account_required_max = 20
+any = true              # allow full-stream subscribe (see [transactions].any)
 account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]

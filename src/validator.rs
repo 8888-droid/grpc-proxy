@@ -95,6 +95,21 @@ fn validate_tx_filters(
 ) -> Result<(), String> {
     for filter_buf in &extract_map_values_strict(proto_buf, map_field)? {
         let includes = count_repeated_strings_strict(filter_buf, 3)?;
+        let excludes = count_repeated_strings_strict(filter_buf, 4)?;
+        let required = count_repeated_strings_strict(filter_buf, 6)?;
+        // Firehose guard: empty filter = no vote/failed and no account lists.
+        // Matches Yellowstone's check_any (signature is intentionally ignored).
+        if !limits.any
+            && includes.is_empty()
+            && excludes.is_empty()
+            && required.is_empty()
+            && read_bool_field_strict(filter_buf, 1)?.is_none() // vote absent
+            && read_bool_field_strict(filter_buf, 2)?.is_none() // failed absent
+        {
+            return Err(format!(
+                "{label} filter: subscription with empty filter (any) is not allowed"
+            ));
+        }
         if includes.len() as i64 > limits.account_include_max {
             return Err(format!(
                 "{label} filter: too many account_include ({} > {})",
@@ -107,7 +122,6 @@ fn validate_tx_filters(
                 "{label} filter: account {rejected} is not allowed in account_include"
             ));
         }
-        let excludes = count_repeated_strings_strict(filter_buf, 4)?;
         if excludes.len() as i64 > limits.account_exclude_max {
             return Err(format!(
                 "{label} filter: too many account_exclude ({} > {})",
@@ -115,7 +129,6 @@ fn validate_tx_filters(
                 limits.account_exclude_max
             ));
         }
-        let required = count_repeated_strings_strict(filter_buf, 6)?;
         if required.len() as i64 > limits.account_required_max {
             return Err(format!(
                 "{label} filter: too many account_required ({} > {})",
@@ -220,6 +233,7 @@ mod tests {
                 account_exclude_max: 10,
                 account_required_max: 10,
                 account_include_reject: HashSet::new(),
+                any: true,
             },
             blocks: BlocksLimits {
                 max: 10,
@@ -236,6 +250,7 @@ mod tests {
                 account_exclude_max: 10,
                 account_required_max: 10,
                 account_include_reject: HashSet::new(),
+                any: true,
             },
             slots_max: 10,
             blocks_meta_max: 10,
@@ -324,6 +339,43 @@ mod tests {
         let rules = default_rules();
         let entry = map_entry("acc", &[Vec::new()]);
         let request = len_field(1, &entry);
+
+        assert!(validate_subscribe_request(&rules, &request).is_ok());
+    }
+
+    #[test]
+    fn rejects_empty_transactions_filter_when_any_false() {
+        let mut rules = default_rules();
+        rules.transactions.any = false;
+        // transactions map (field 3) with a filter that has no vote/failed
+        // and no account lists — the full-stream firehose case.
+        let entry = map_entry("tx", &[Vec::new()]);
+        let request = len_field(3, &entry);
+
+        let err = validate_subscribe_request(&rules, &request).unwrap_err();
+
+        assert!(err.contains("empty filter"), "{err}");
+    }
+
+    #[test]
+    fn allows_vote_only_transactions_filter_when_any_false() {
+        // A vote filter counts as a narrowing criterion, so even with
+        // any == false the subscription is allowed (matches Yellowstone).
+        let mut rules = default_rules();
+        rules.transactions.any = false;
+        let entry = map_entry("tx", &[varint_field(1, 0)]); // vote = false
+        let request = len_field(3, &entry);
+
+        assert!(validate_subscribe_request(&rules, &request).is_ok());
+    }
+
+    #[test]
+    fn allows_empty_transactions_filter_when_any_true() {
+        // default_rules() has transactions.any == true, so the full-stream
+        // filter must be accepted.
+        let rules = default_rules();
+        let entry = map_entry("tx", &[Vec::new()]);
+        let request = len_field(3, &entry);
 
         assert!(validate_subscribe_request(&rules, &request).is_ok());
     }

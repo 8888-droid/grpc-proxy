@@ -30,6 +30,9 @@ pub struct TransactionsLimits {
     pub account_exclude_max: i64,
     pub account_required_max: i64,
     pub account_include_reject: HashSet<String>,
+    /// If false, reject transactions subscribe with empty filter (firehose):
+    /// no vote/failed and empty account_include/exclude/required.
+    pub any: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +127,7 @@ impl FilterRules {
                 account_exclude_max: sub_int(tx, "account_exclude_max", 100),
                 account_required_max: sub_int(tx, "account_required_max", 100),
                 account_include_reject: sub_str_slice(tx, "account_include_reject"),
+                any: sub_bool(tx, "any", true),
             },
             blocks: BlocksLimits {
                 max: sub_int(blk, "max", 0),
@@ -140,6 +144,7 @@ impl FilterRules {
                 account_exclude_max: sub_int(tx_st, "account_exclude_max", 20),
                 account_required_max: sub_int(tx_st, "account_required_max", 20),
                 account_include_reject: sub_str_slice(tx_st, "account_include_reject"),
+                any: sub_bool(tx_st, "any", true),
             },
             slots_max: get_sub_table(conf, "slots")
                 .map(|t| sub_int(Some(t), "max", 0))
