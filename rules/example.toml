@@ -16,6 +16,9 @@ max = 10                # max named accounts filters in one SubscribeRequest (0 
 account_max = 40
 owner_max = 20
 data_slice_max = 2
+# Allow accounts subscribe with empty account AND owner (firehose / all accounts).
+# false = reject — client must provide at least one account or owner filter.
+any = true
 account_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
 owner_reject = ["11111111111111111111111111111111"]
 

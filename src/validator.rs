@@ -52,6 +52,13 @@ pub fn validate_subscribe_request(
 fn validate_accounts(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String> {
     for filter_buf in &extract_map_values_strict(proto_buf, 1)? {
         let accounts = count_repeated_strings_strict(filter_buf, 2)?;
+        let owners = count_repeated_strings_strict(filter_buf, 3)?;
+        if accounts.is_empty() && owners.is_empty() && !rules.accounts.any {
+            return Err(
+                "accounts filter: subscription with empty account and owner (any) is not allowed"
+                    .to_string(),
+            );
+        }
         if accounts.len() as i64 > rules.accounts.account_max {
             return Err(format!(
                 "accounts filter: too many accounts ({} > {})",
@@ -64,7 +71,6 @@ fn validate_accounts(rules: &FilterRules, proto_buf: &[u8]) -> Result<(), String
                 "accounts filter: account {rejected} is not allowed"
             ));
         }
-        let owners = count_repeated_strings_strict(filter_buf, 3)?;
         if owners.len() as i64 > rules.accounts.owner_max {
             return Err(format!(
                 "accounts filter: too many owners ({} > {})",
@@ -206,6 +212,7 @@ mod tests {
                 data_slice_max: 10,
                 account_reject: HashSet::new(),
                 owner_reject: HashSet::new(),
+                any: true,
             },
             transactions: TransactionsLimits {
                 max: 10,
@@ -294,5 +301,30 @@ mod tests {
         let err = validate_subscribe_request(&rules, &request).unwrap_err();
 
         assert!(err.contains("truncated varint"), "{err}");
+    }
+
+    #[test]
+    fn rejects_empty_accounts_filter_when_any_false() {
+        let mut rules = default_rules();
+        rules.accounts.any = false;
+        // accounts map (field 1) with a single filter that has no account
+        // (field 2) and no owner (field 3) — the firehose / all-accounts case.
+        let entry = map_entry("acc", &[Vec::new()]);
+        let request = len_field(1, &entry);
+
+        let err = validate_subscribe_request(&rules, &request).unwrap_err();
+
+        assert!(err.contains("empty account and owner"), "{err}");
+    }
+
+    #[test]
+    fn allows_empty_accounts_filter_when_any_true() {
+        // default_rules() has accounts.any == true, so an empty accounts
+        // filter (firehose) must be accepted.
+        let rules = default_rules();
+        let entry = map_entry("acc", &[Vec::new()]);
+        let request = len_field(1, &entry);
+
+        assert!(validate_subscribe_request(&rules, &request).is_ok());
     }
 }

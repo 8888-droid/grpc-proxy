@@ -31,6 +31,11 @@ account_max    = 40    # max accounts in a single subscribe (default 100)
 owner_max      = 20    # max owner filters (default 20)
 data_slice_max = 2     # max data slices (default 2)
 
+# Allow accounts subscribe with empty account AND owner (firehose / all accounts).
+# true (default) = client may subscribe to all accounts without any filter
+# false          = client MUST specify at least one account or owner
+any            = true
+
 # Blacklisted accounts — subscribe mentioning any of these will be rejected.
 account_reject = [
     "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",

@@ -17,6 +17,8 @@ pub struct AccountsLimits {
     pub data_slice_max: i64,
     pub account_reject: HashSet<String>,
     pub owner_reject: HashSet<String>,
+    /// If false, reject accounts subscribe with empty account AND owner (firehose).
+    pub any: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +116,7 @@ impl FilterRules {
                 data_slice_max: sub_int(acc, "data_slice_max", 2),
                 account_reject: sub_str_slice(acc, "account_reject"),
                 owner_reject: sub_str_slice(acc, "owner_reject"),
+                any: sub_bool(acc, "any", true),
             },
             transactions: TransactionsLimits {
                 max: sub_int(tx, "max", 0),
