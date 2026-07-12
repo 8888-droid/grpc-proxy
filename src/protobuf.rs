@@ -232,8 +232,13 @@ pub fn extract_map_values(buf: &[u8], map_field: u32) -> Vec<Vec<u8>> {
 
 /// Strictly extract map<string, T> values.
 ///
-/// Protobuf map entries should contain exactly one value field for this proxy's
-/// purposes. Duplicate value fields can be decoded differently by full protobuf
+/// A well-formed map entry carries the value in field 2. Per the proto3 spec an
+/// omitted map value is legal and decodes to the default (empty) message — many
+/// clients drop it when the value message has no set fields (e.g. an empty
+/// `slots` filter). Treat that case as an empty value rather than rejecting the
+/// whole SubscribeRequest.
+///
+/// Duplicate value fields, however, can be decoded differently by full protobuf
 /// implementations than by a first-value parser, so reject them fail-closed.
 pub fn extract_map_values_strict(
     buf: &[u8],
@@ -249,9 +254,8 @@ pub fn extract_map_values_strict(
                 values.push(value.to_vec());
             }
             [] => {
-                return Err(format!(
-                    "malformed protobuf: map field {map_field} entry is missing value"
-                ));
+                // Omitted value = default (empty) message — valid proto3.
+                values.push(Vec::new());
             }
             _ => {
                 return Err(format!(
@@ -342,5 +346,34 @@ mod tests {
         assert_eq!(Some((300, 2)), read_varint(&[0xAC, 0x02]));
         assert_eq!(None, read_varint(&[]));
         assert_eq!(None, read_varint(&[0x80; 11]));
+    }
+
+    #[test]
+    fn map_entry_without_value_is_treated_as_empty() {
+        // Map field 2 (e.g. slots) with a single entry that has only a key
+        // (field 1 = "k") and no value (field 2). Per proto3 an omitted map
+        // value is valid and means the default (empty) message, so the whole
+        // request must NOT be rejected — the value is an empty byte slice.
+        let entry = [0x0A, 0x01, b'k']; // field 1, len 1, "k"
+        let mut buf = vec![0x12, entry.len() as u8]; // field 2 (map), len
+        buf.extend_from_slice(&entry);
+
+        let values =
+            extract_map_values_strict(&buf, 2).expect("missing map value must be accepted");
+
+        assert_eq!(values.len(), 1);
+        assert!(values[0].is_empty());
+    }
+
+    #[test]
+    fn map_entry_with_duplicate_values_is_rejected() {
+        // Two field-2 values in one entry stays fail-closed (ambiguous decode).
+        let entry = [0x0A, 0x01, b'k', 0x12, 0x00, 0x12, 0x00]; // key + two empty values
+        let mut buf = vec![0x12, entry.len() as u8];
+        buf.extend_from_slice(&entry);
+
+        let err = extract_map_values_strict(&buf, 2).unwrap_err();
+
+        assert!(err.contains("duplicate values"), "{err}");
     }
 }
