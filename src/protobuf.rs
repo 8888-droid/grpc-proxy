@@ -3,7 +3,11 @@
 
 use std::collections::HashSet;
 
-pub const MAX_BODY_SIZE: usize = 65536; // 64KB max for SubscribeRequest
+// A Professional subscription may legitimately carry 100,000 Solana pubkeys
+// in one aggregate filter (roughly 4.6 MiB on the protobuf wire). Keep a
+// transport safety ceiling above that product limit while still bounding the
+// per-stream validation buffer.
+pub const MAX_BODY_SIZE: usize = 8 * 1024 * 1024;
 const MAX_VARINT_BYTES: usize = 10;
 
 /// Read a varint, return (value, bytes_consumed).

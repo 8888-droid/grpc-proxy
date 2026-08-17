@@ -7,6 +7,16 @@ export TOKEN=client-a-secret-token
 
 Замени `geyser.proto` на путь к proto файлу из yellowstone-grpc-proto.
 
+`x-token` — основной Yellowstone-совместимый заголовок. Совместимый Bearer
+вариант также должен проходить:
+
+```bash
+grpcurl -H "authorization: Bearer $TOKEN" -plaintext -proto geyser.proto -d '{}' $HOST geyser.Geyser/GetVersion
+```
+
+Если переданы оба заголовка, значения должны совпадать; конфликтующий запрос
+должен завершиться `PermissionDenied`.
+
 ---
 
 ## Accounts
@@ -16,12 +26,12 @@ export TOKEN=client-a-secret-token
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"accounts":{"filter":{"account":["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA","9vruaxeU4HEnj8czkpdyYeScnerqoEAjpuGBHh7kNKbV"]}}}' $HOST geyser.Geyser/Subscribe
 ```
 
-### accounts: owner filter
+### accounts: Token Program as owner (should be rejected)
 ```bash
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"accounts":{"filter":{"owner":["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]}}}' $HOST geyser.Geyser/Subscribe
 ```
 
-### accounts: account_reject (should be rejected)
+### accounts: Token Program as a concrete account (should pass)
 ```bash
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"accounts":{"filter":{"account":["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]}}}' $HOST geyser.Geyser/Subscribe
 ```
@@ -65,9 +75,19 @@ grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions":
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions":{"filter":{"account_include":["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"],"account_required":["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"]}}}' $HOST geyser.Geyser/Subscribe
 ```
 
-### transactions: account_include_reject (should be rejected)
+### transactions: Token Program include (should pass)
 ```bash
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions":{"filter":{"account_include":["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]}}}' $HOST geyser.Geyser/Subscribe
+```
+
+### transactions: System Program include (should be rejected)
+```bash
+grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions":{"filter":{"account_include":["11111111111111111111111111111111"]}}}' $HOST geyser.Geyser/Subscribe
+```
+
+### transactions: vote=false without account filters (should be rejected)
+```bash
+grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions":{"filter":{"vote":false}}}' $HOST geyser.Geyser/Subscribe
 ```
 
 ### transactions: exceed account_include_max (should be rejected if max < count)
@@ -94,9 +114,14 @@ grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions_s
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions_status":{"filter":{"account_include":["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"],"account_required":["EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"]}}}' $HOST geyser.Geyser/Subscribe
 ```
 
-### transactions_status: account_include_reject (should be rejected)
+### transactions_status: Token Program include (should pass)
 ```bash
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions_status":{"filter":{"account_include":["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]}}}' $HOST geyser.Geyser/Subscribe
+```
+
+### transactions_status: System Program include (should be rejected)
+```bash
+grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"transactions_status":{"filter":{"account_include":["11111111111111111111111111111111"]}}}' $HOST geyser.Geyser/Subscribe
 ```
 
 ---
@@ -123,9 +148,14 @@ grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"blocks":{"filt
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"blocks":{"filter":{"account_include":["pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"],"include_entries":true}}}' $HOST geyser.Geyser/Subscribe
 ```
 
-### blocks: account_include_reject (should be rejected)
+### blocks: Token Program include (should pass)
 ```bash
 grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"blocks":{"filter":{"account_include":["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]}}}' $HOST geyser.Geyser/Subscribe
+```
+
+### blocks: System Program include (should be rejected)
+```bash
+grpcurl -H "x-token: $TOKEN" -plaintext -proto geyser.proto -d '{"blocks":{"filter":{"account_include":["11111111111111111111111111111111"]}}}' $HOST geyser.Geyser/Subscribe
 ```
 
 ---
@@ -176,32 +206,47 @@ Expected: `Code: PermissionDenied` / connection reset.
 
 ---
 
-## Sample per-token config for testing
+## Sample per-client config for testing
 
 ```toml
 # rules/client-a.toml
-token = "client-a-secret-token"
+client_id = "client-a"
+access_mode = "token_only"
+tokens = ["client-a-secret-token"]
 max_connections = 5
 
 [accounts]
 account_max = 3
 owner_max = 2
 data_slice_max = 2
-account_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
-owner_reject = ["11111111111111111111111111111111"]
+account_reject = []
+owner_reject = [
+  "11111111111111111111111111111111",
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  "ComputeBudget111111111111111111111111111111",
+  "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+]
 
 [transactions]
 account_include_max = 3
 account_exclude_max = 3
 account_required_max = 3
-account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
+account_include_reject = [
+  "11111111111111111111111111111111",
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  "ComputeBudget111111111111111111111111111111",
+]
 
 [blocks]
 account_include_max = 3
 include_accounts = false
 include_entries = false
 include_transactions = true
-account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
+account_include_reject = [
+  "11111111111111111111111111111111",
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  "ComputeBudget111111111111111111111111111111",
+]
 
 [blocks_meta]
 max = 10
@@ -213,5 +258,9 @@ max = 10
 account_include_max = 3
 account_exclude_max = 3
 account_required_max = 3
-account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
+account_include_reject = [
+  "11111111111111111111111111111111",
+  "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+  "ComputeBudget111111111111111111111111111111",
+]
 ```

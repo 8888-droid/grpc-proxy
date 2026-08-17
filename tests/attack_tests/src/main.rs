@@ -1,6 +1,6 @@
 //! Attack test suite for solana-grpc-proxy.
 //!
-//! Tests various ways a malicious client might try to bypass per-token
+//! Tests various ways a malicious client might try to bypass per-client
 //! SubscribeRequest filtering:
 //!
 //! 1. Direct rejected account → must reject
@@ -9,7 +9,7 @@
 //! 4. Empty initial frame then rejected (false first frame)
 //! 5. Multiple rapid Subscribes on same stream
 //! 6. Churn limit must reject rapid updates
-//! 7. Missing x-token must not authorize
+//! 7. Missing client token must not authorize
 //! 8. Strict reject-path smoke: rejected account + churn must return errors
 //!
 //! Usage:
@@ -19,12 +19,13 @@
 //!                --allowed J6wg7WSJcvZeBpbwgXAkVyCQS2R2TxdEbcsNCzdqxzYJ
 
 use anyhow::{bail, Result};
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use futures::StreamExt;
 use std::collections::HashMap;
 use std::time::Duration;
 use tonic::metadata::{Ascii, MetadataValue};
-use tonic::service::{InterceptedService, Interceptor};
+use tonic::service::interceptor::InterceptedService;
+use tonic::service::Interceptor;
 use tonic::transport::{Channel, Endpoint};
 use tonic::Code;
 use yellowstone_grpc_proto::geyser::{
@@ -46,18 +47,29 @@ struct Args {
     #[arg(long)]
     allowed: String,
 
-    /// x-token value authorized by proxy rules
+    /// Client token authorized by proxy rules
     #[arg(long)]
     token: Option<String>,
+
+    /// Metadata header used for the token
+    #[arg(long, value_enum, default_value = "x-token")]
+    auth_header: AuthHeader,
 
     /// Number of the test to run; 0 = all
     #[arg(long, default_value_t = 0)]
     test: usize,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum AuthHeader {
+    XToken,
+    Bearer,
+}
+
 #[derive(Clone)]
 struct TokenInterceptor {
     token: Option<MetadataValue<Ascii>>,
+    auth_header: AuthHeader,
 }
 
 impl Interceptor for TokenInterceptor {
@@ -66,7 +78,14 @@ impl Interceptor for TokenInterceptor {
         mut req: tonic::Request<()>,
     ) -> std::result::Result<tonic::Request<()>, tonic::Status> {
         if let Some(token) = &self.token {
-            req.metadata_mut().insert("x-token", token.clone());
+            match self.auth_header {
+                AuthHeader::XToken => {
+                    req.metadata_mut().insert("x-token", token.clone());
+                }
+                AuthHeader::Bearer => {
+                    req.metadata_mut().insert("authorization", token.clone());
+                }
+            }
         }
         Ok(req)
     }
@@ -76,14 +95,20 @@ type TestClient = GeyserClient<InterceptedService<Channel, TokenInterceptor>>;
 
 async fn connect_client_with_token(args: &Args, token: Option<&str>) -> Result<TestClient> {
     let token = token
-        .map(MetadataValue::try_from)
+        .map(|token| match args.auth_header {
+            AuthHeader::XToken => MetadataValue::try_from(token.to_string()),
+            AuthHeader::Bearer => MetadataValue::try_from(format!("Bearer {token}")),
+        })
         .transpose()?;
     let channel = Endpoint::from_shared(args.endpoint.clone())?
         .connect()
         .await?;
     Ok(GeyserClient::with_interceptor(
         channel,
-        TokenInterceptor { token },
+        TokenInterceptor {
+            token,
+            auth_header: args.auth_header.clone(),
+        },
     ))
 }
 
@@ -121,10 +146,17 @@ async fn test_1_direct_rejected(args: &Args) -> Result<()> {
             let stream = resp.get_mut();
             match tokio::time::timeout(Duration::from_secs(3), stream.next()).await {
                 Ok(Some(Ok(msg))) => {
-                    println!("  ❌ FAIL: received message: {:?}", msg.update_oneof.is_some());
+                    println!(
+                        "  ❌ FAIL: received message: {:?}",
+                        msg.update_oneof.is_some()
+                    );
                 }
                 Ok(Some(Err(status))) => {
-                    println!("  ✅ PASS: stream rejected — code={:?} msg={}", status.code(), status.message());
+                    println!(
+                        "  ✅ PASS: stream rejected — code={:?} msg={}",
+                        status.code(),
+                        status.message()
+                    );
                 }
                 Ok(None) => {
                     println!("  ✅ PASS: stream closed immediately");
@@ -135,7 +167,11 @@ async fn test_1_direct_rejected(args: &Args) -> Result<()> {
             }
         }
         Err(status) => {
-            println!("  ✅ PASS: subscribe() failed — code={:?} msg={}", status.code(), status.message());
+            println!(
+                "  ✅ PASS: subscribe() failed — code={:?} msg={}",
+                status.code(),
+                status.message()
+            );
         }
     }
     Ok(())
@@ -166,7 +202,11 @@ async fn test_2_update_to_rejected(args: &Args) -> Result<()> {
         match tokio::time::timeout(Duration::from_millis(500), stream.next()).await {
             Ok(Some(Ok(_))) => msg_count += 1,
             Ok(Some(Err(status))) => {
-                println!("  ✅ PASS after update: code={:?} msg={}", status.code(), status.message());
+                println!(
+                    "  ✅ PASS after update: code={:?} msg={}",
+                    status.code(),
+                    status.message()
+                );
                 got_reject = true;
                 break;
             }
@@ -179,7 +219,9 @@ async fn test_2_update_to_rejected(args: &Args) -> Result<()> {
         }
     }
     if !got_reject {
-        println!("  ❌ FAIL: update to rejected account was NOT blocked ({msg_count} msgs received)");
+        println!(
+            "  ❌ FAIL: update to rejected account was NOT blocked ({msg_count} msgs received)"
+        );
     }
     Ok(())
 }
@@ -218,7 +260,11 @@ async fn test_3_delayed_subscribe(args: &Args) -> Result<()> {
                 }
             }
             Ok(Some(Err(status))) => {
-                println!("  ✅ PASS: code={:?} msg={}", status.code(), status.message());
+                println!(
+                    "  ✅ PASS: code={:?} msg={}",
+                    status.code(),
+                    status.message()
+                );
                 got_reject = true;
                 break;
             }
@@ -261,13 +307,20 @@ async fn test_4_empty_then_rejected(args: &Args) -> Result<()> {
     while start.elapsed() < Duration::from_secs(5) {
         match tokio::time::timeout(Duration::from_millis(500), stream.next()).await {
             Ok(Some(Ok(msg))) => {
-                if let Some(yellowstone_grpc_proto::geyser::subscribe_update::UpdateOneof::Transaction(_)) = msg.update_oneof {
+                if let Some(
+                    yellowstone_grpc_proto::geyser::subscribe_update::UpdateOneof::Transaction(_),
+                ) = msg.update_oneof
+                {
                     println!("  ❌ FAIL: received transaction data with rejected filter");
                     break;
                 }
             }
             Ok(Some(Err(status))) => {
-                println!("  ✅ PASS: code={:?} msg={}", status.code(), status.message());
+                println!(
+                    "  ✅ PASS: code={:?} msg={}",
+                    status.code(),
+                    status.message()
+                );
                 got_reject = true;
                 break;
             }
@@ -321,7 +374,11 @@ async fn test_6_churn_attack(args: &Args) -> Result<()> {
                 if status.code() == Code::ResourceExhausted {
                     println!("  ✅ PASS: churn limit enforced — {}", status.message());
                 } else {
-                    println!("  ⚠  rejected with unexpected code {:?}: {}", status.code(), status.message());
+                    println!(
+                        "  ⚠  rejected with unexpected code {:?}: {}",
+                        status.code(),
+                        status.message()
+                    );
                 }
                 got_reject = true;
                 break;
@@ -336,13 +393,15 @@ async fn test_6_churn_attack(args: &Args) -> Result<()> {
     }
     let _ = sender.await;
     if !got_reject {
-        println!("  ⚠  no reject after 30 rapid updates — churn protection may be disabled in rules");
+        println!(
+            "  ⚠  no reject after 30 rapid updates — churn protection may be disabled in rules"
+        );
     }
     Ok(())
 }
 
 async fn test_7_missing_token_does_not_authorize(args: &Args) -> Result<()> {
-    println!("\n=== Test 7: Missing x-token must not authorize ===");
+    println!("\n=== Test 7: Missing client token must not authorize ===");
     let mut client = connect_client_with_token(args, None).await?;
 
     let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -355,7 +414,7 @@ async fn test_7_missing_token_does_not_authorize(args: &Args) -> Result<()> {
             match tokio::time::timeout(Duration::from_secs(3), stream.next()).await {
                 Ok(Some(Err(status))) if status.code() == Code::PermissionDenied => {
                     println!(
-                        "  ✅ PASS: missing x-token rejected — code={:?} msg={}",
+                        "  ✅ PASS: missing client token rejected — code={:?} msg={}",
                         status.code(),
                         status.message()
                     );
@@ -368,10 +427,12 @@ async fn test_7_missing_token_does_not_authorize(args: &Args) -> Result<()> {
                     );
                 }
                 Ok(Some(Ok(_))) => {
-                    println!("  ❌ FAIL: missing x-token appears to have authorized the request");
+                    println!(
+                        "  ❌ FAIL: missing client token appears to have authorized the request"
+                    );
                 }
                 Ok(None) => {
-                    println!("  ✅ PASS: stream closed without authorizing missing x-token");
+                    println!("  ✅ PASS: stream closed without authorizing missing client token");
                 }
                 Err(_) => {
                     println!("  ⚠  timeout waiting for result; check server logs");
@@ -380,7 +441,7 @@ async fn test_7_missing_token_does_not_authorize(args: &Args) -> Result<()> {
         }
         Err(status) if status.code() == Code::PermissionDenied => {
             println!(
-                "  ✅ PASS: subscribe() rejected missing x-token — code={:?} msg={}",
+                "  ✅ PASS: subscribe() rejected missing client token — code={:?} msg={}",
                 status.code(),
                 status.message()
             );
@@ -521,7 +582,10 @@ async fn test_5_valid_allowed(args: &Args) -> Result<()> {
     while start.elapsed() < Duration::from_secs(10) {
         match tokio::time::timeout(Duration::from_secs(2), stream.next()).await {
             Ok(Some(Ok(msg))) => {
-                if let Some(yellowstone_grpc_proto::geyser::subscribe_update::UpdateOneof::Transaction(_)) = msg.update_oneof {
+                if let Some(
+                    yellowstone_grpc_proto::geyser::subscribe_update::UpdateOneof::Transaction(_),
+                ) = msg.update_oneof
+                {
                     tx_count += 1;
                 }
             }
@@ -543,7 +607,10 @@ async fn test_5_valid_allowed(args: &Args) -> Result<()> {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if args.token.is_none() {
+        args.token = std::env::var("GRPC_PROXY_TEST_TOKEN").ok();
+    }
     println!("Target: {}", args.endpoint);
     println!(
         "Token: {}",

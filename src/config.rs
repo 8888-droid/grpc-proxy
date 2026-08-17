@@ -20,7 +20,7 @@ pub struct Config {
     /// Upstream Yellowstone gRPC address (e.g. "127.0.0.1:11000")
     pub upstream: String,
 
-    /// Directory with per-token rule files
+    /// Directory with versioned per-client rule files and legacy <IP>.toml files
     pub rules_dir: PathBuf,
 
     /// How often to reload rules from disk
@@ -143,11 +143,9 @@ impl Config {
                 });
                 Ok(Some(opts))
             }
-            _ => Err(
-                "tcp_keepalive_* must be all set or all unset \
+            _ => Err("tcp_keepalive_* must be all set or all unset \
                  (tcp_keepalive_idle, tcp_keepalive_interval, tcp_keepalive_count)"
-                    .into(),
-            ),
+                .into()),
         }
     }
 }

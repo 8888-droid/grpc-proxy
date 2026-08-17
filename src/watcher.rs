@@ -1,4 +1,4 @@
-//! Hot-reload for per-token rule TOML files.
+//! Hot-reload for per-client access/filter TOML files.
 //!
 //! Hybrid event-driven + polling watcher:
 //! - **Event-driven** via `notify` — sub-second reaction on local filesystems
@@ -25,7 +25,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::proxy::{reload_rules, EvictRegistry, RulesMap};
+use crate::proxy::{reload_rules, EvictRegistry};
+use crate::rules::RulesCatalog;
 
 /// How long to keep draining further events after the first one before
 /// committing the reload — coalesces editor rename/replace bursts.
@@ -40,7 +41,7 @@ const DEBOUNCE: Duration = Duration::from_millis(300);
 /// fires (useful for NFS / SMB / WSL cross-mount).
 pub fn spawn(
     dir: Arc<PathBuf>,
-    target: Arc<ArcSwap<RulesMap>>,
+    target: Arc<ArcSwap<RulesCatalog>>,
     evict_registry: EvictRegistry,
     poll_interval: Duration,
 ) {
@@ -52,7 +53,7 @@ pub fn spawn(
 
 fn run(
     dir: Arc<PathBuf>,
-    target: Arc<ArcSwap<RulesMap>>,
+    target: Arc<ArcSwap<RulesCatalog>>,
     evict_registry: EvictRegistry,
     poll_interval: Duration,
 ) {
@@ -127,10 +128,6 @@ fn is_interesting(kind: &EventKind) -> bool {
 /// Called directly from the SIGHUP thread — no channel needed because
 /// `ArcSwap::store` is atomic and reload_rules is safe to call from any
 /// thread concurrently.
-pub fn force_reload(
-    rules: &ArcSwap<RulesMap>,
-    evict_registry: &EvictRegistry,
-    dir: &Path,
-) {
+pub fn force_reload(rules: &ArcSwap<RulesCatalog>, evict_registry: &EvictRegistry, dir: &Path) {
     reload_rules(rules, evict_registry, dir, "sighup");
 }

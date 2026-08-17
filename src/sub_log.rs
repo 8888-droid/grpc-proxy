@@ -48,7 +48,7 @@ struct BlocksFilter {
 #[derive(Serialize)]
 struct Record<'a> {
     ts: String,
-    token: &'a str,
+    client_id: &'a str,
     accounts: Vec<AccountsFilter>,
     transactions: Vec<TxFilter>,
     blocks: Vec<BlocksFilter>,
@@ -72,8 +72,8 @@ impl SubscriptionWriter {
         Ok(Self { tx })
     }
 
-    pub fn log(&self, token: &str, proto_buf: &[u8]) {
-        let record = build_record(token, proto_buf);
+    pub fn log(&self, client_id: &str, proto_buf: &[u8]) {
+        let record = build_record(client_id, proto_buf);
         let Ok(mut line) = serde_json::to_string(&record) else {
             return;
         };
@@ -103,7 +103,7 @@ fn writer_loop(file: File, rx: Receiver<String>) {
     let _ = buf.flush();
 }
 
-fn build_record<'a>(token: &'a str, proto_buf: &[u8]) -> Record<'a> {
+fn build_record<'a>(client_id: &'a str, proto_buf: &[u8]) -> Record<'a> {
     // Field numbers documented in src/validator.rs:3-10
     let accounts = extract_map_values(proto_buf, 1)
         .iter()
@@ -143,7 +143,7 @@ fn build_record<'a>(token: &'a str, proto_buf: &[u8]) -> Record<'a> {
 
     Record {
         ts: humantime::format_rfc3339_seconds(SystemTime::now()).to_string(),
-        token,
+        client_id,
         accounts,
         transactions,
         blocks,

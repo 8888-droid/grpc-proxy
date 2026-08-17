@@ -79,12 +79,12 @@ initial Subscribe и subscription update frames.
 
 Ожидаемый эффект: защита hot path от log I/O/CPU под атакой или misconfigured client.
 
-## P2: Ограничить размер x-token
+## P2: Ограничить размер Bearer token
 
 План:
 
-- Ввести `max_token_len`, например 128 или 256 байт.
-- Валидировать и в rules loader, и в request path.
+- Текущая защитная граница - 512 байт в rules loader и request path.
+- При необходимости вынести `max_token_len` в config, например 128 или 256 байт.
 - Отказывать слишком длинным токенам до lookup/inflight/registry.
 
 Ожидаемый эффект: меньше возможностей CPU/memory abuse через длинные header values.

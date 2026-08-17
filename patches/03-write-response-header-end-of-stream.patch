@@ -1,6 +1,6 @@
 --- a/pingora-core/src/protocols/http/server.rs
 +++ b/pingora-core/src/protocols/http/server.rs
-@@ -159,17 +159,29 @@
+@@ -159,16 +159,28 @@
      /// Informational headers (status code 100-199, excluding 101) can be written multiple times the final
      /// response header (status code 200+ or 101) is written.
      pub async fn write_response_header(&mut self, resp: Box<ResponseHeader>) -> Result<()> {
@@ -31,4 +31,3 @@
 +            Self::Custom(s) => s.write_response_header(resp, end_of_stream).await,
          }
      }
-

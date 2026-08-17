@@ -26,7 +26,7 @@ upstream_connection_timeout = "5s"
 # TCP keepalive on the downstream listener. Strongly recommended for
 # long-running server-streaming RPCs (Geyser Subscribe). Without these,
 # the OS default on Linux is ~2h to notice a dead peer, which leaves the
-# per-token inflight slot held for hours after an abrupt client disconnect
+# per-client inflight slot held for hours after an abrupt client disconnect
 # (reboot, OOM, network blip) and surfaces as bogus ResourceExhausted.
 # With the values below the proxy detects a dead peer in ~90s
 # (idle + count * interval).

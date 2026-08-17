@@ -1,4 +1,4 @@
-# Per-token rules for solana-grpc-proxy.
+# Per-client access and filter rules for solana-grpc-proxy.
 #
 # Filename = local client label only.
 # Example: rules/client-a.toml
@@ -6,19 +6,21 @@
 # Place the file in the directory specified by `rules_dir` in config.toml.
 # Rules are hot-reloaded every `reload_interval` (default 30s) — no restart needed.
 #
-# Uncomment token below and set it to the exact value expected in the client's
-# HTTP/gRPC metadata header: x-token.
+# Use the same sk_* token accepted by HTTP/WS. gRPC metadata is
+# authorization: Bearer <token>.
 #
-# Any Subscribe request without a matching token is rejected with gRPC
-# PERMISSION_DENIED.
+# Standard uses token_only. Pro may use token_and_ip with allowed_networks.
 
-# token = "replace-with-client-secret-token"
+client_id = "replace-with-stable-client-id"
+access_mode = "token_only"
+tokens = ["replace-with-client-secret-token"]
+# allowed_networks = ["203.0.113.10/32", "2001:db8::/64"]
 
 # ---------------------------------------------------------------------------
 # Connection limit
 # ---------------------------------------------------------------------------
-# Max concurrent Subscribe streams for this token.
-# Shared across HTTP and HTTPS listeners (counted by token, not by port).
+# Max concurrent Subscribe streams for this client.
+# Shared across HTTP and HTTPS listeners (counted by client, not by port).
 # 0 = unlimited.
 max_connections = 5
 
@@ -37,13 +39,14 @@ data_slice_max = 2     # max data slices (default 2)
 any            = true
 
 # Blacklisted accounts — subscribe mentioning any of these will be rejected.
-account_reject = [
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-]
+account_reject = []
 
 # Blacklisted owner programs.
 owner_reject = [
     "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
 ]
 
 # ---------------------------------------------------------------------------
@@ -68,7 +71,9 @@ account_required_max = 40    # max accounts in account_required (default 100)
 any                  = true
 
 account_include_reject = [
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
 ]
 
 # ---------------------------------------------------------------------------
@@ -87,7 +92,9 @@ include_transactions   = true   # allow transaction data in blocks?
 account_include_any    = true
 
 account_include_reject = [
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
 ]
 
 # ---------------------------------------------------------------------------
@@ -115,7 +122,9 @@ account_required_max = 20
 any                  = true
 
 account_include_reject = [
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
 ]
 
 # ---------------------------------------------------------------------------

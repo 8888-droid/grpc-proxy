@@ -1,14 +1,17 @@
-# Example per-token rules file.
-# Copy this file to a client-specific name (e.g. client-a.toml), uncomment
-# token below, and place it in rules_dir. The token value must match the
-# client's HTTP/gRPC metadata header: x-token.
+# Example stable per-client rules file.
+# Copy this file to a client-specific name and place it in rules_dir.
+# Tokens are the same sk_* credentials used by HTTP/WS and are presented as
+# gRPC metadata: authorization: Bearer <token>.
 #
-# Any Subscribe request without a matching token will be rejected with
-# gRPC PERMISSION_DENIED.
+# token_only requires only a valid token. Change to token_and_ip and add
+# allowed_networks for optional Pro protection.
 
-# token = "replace-with-client-secret-token"
+client_id = "replace-with-stable-client-id"
+access_mode = "token_only"
+tokens = ["replace-with-client-secret-token"]
+# allowed_networks = ["203.0.113.10/32", "2001:db8::/64"]
 
-# Max concurrent Subscribe streams for this token (0 = unlimited)
+# Max concurrent Subscribe streams for this client (0 = unlimited)
 max_connections = 5
 
 [accounts]
@@ -19,8 +22,13 @@ data_slice_max = 2
 # Allow accounts subscribe with empty account AND owner (firehose / all accounts).
 # false = reject — client must provide at least one account or owner filter.
 any = true
-account_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
-owner_reject = ["11111111111111111111111111111111"]
+account_reject = []
+owner_reject = [
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
+    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+]
 
 [slots]
 max = 5                 # max named slots filters in one SubscribeRequest (0 = unlimited)
@@ -33,7 +41,11 @@ account_required_max = 40
 # Allow full-stream (firehose) subscribe. Empty = no vote/failed and empty
 # account_include/exclude/required. false = client must narrow the subscription.
 any = true
-account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
+account_include_reject = [
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
+]
 
 [blocks]
 max = 5                 # max named blocks filters in one SubscribeRequest (0 = unlimited)
@@ -44,7 +56,11 @@ include_transactions = true
 # Allow blocks subscribe with empty account_include (firehose).
 # false = reject — client must provide at least one account filter.
 account_include_any = true
-account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
+account_include_reject = [
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
+]
 
 [blocks_meta]
 max = 10
@@ -66,4 +82,8 @@ account_include_max = 20
 account_exclude_max = 20
 account_required_max = 20
 any = true              # allow full-stream subscribe (see [transactions].any)
-account_include_reject = ["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"]
+account_include_reject = [
+    "11111111111111111111111111111111",
+    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+    "ComputeBudget111111111111111111111111111111",
+]
